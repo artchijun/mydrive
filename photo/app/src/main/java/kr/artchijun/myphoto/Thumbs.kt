@@ -36,9 +36,15 @@ object Thumbs {
     private const val DISK_MAX = 400L * 1024 * 1024
     @Volatile private var diskUsed = -1L
 
+    private fun ctx0(iv: ImageView) = iv.context.applicationContext
     private fun disk(ctx: Context): File = dir ?: File(ctx.cacheDir, "thumbs").also { it.mkdirs(); dir = it }
 
     fun cached(key: String): Bitmap? = mem.get(key)
+
+    /** 서버에 썸네일이 없던 것 (10분 기억) — 다시 그릴 때 서버를 묻느라 회색으로 기다리지 않고 바로 대신할 그림으로 */
+    private val noThumb = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    fun serverMissing(ns: String, cacheKey: String, type: String = "unit"): Boolean =
+        noThumb["$ns|$type|$cacheKey"]?.let { t -> System.currentTimeMillis() - t < 10 * 60_000 } ?: false
 
     /** iv 에 썸네일을 넣음. 같은 칸이 다른 사진으로 재활용되면 늦게 온 그림은 버림 */
     fun load(iv: ImageView, ns: String, unitId: Long, cacheKey: String, size: String, type: String = "unit", onDone: ((Bitmap?) -> Unit)? = null) {
@@ -59,7 +65,7 @@ object Thumbs {
                 // 연결이 잠깐 끊긴 것(터널)이면 두 번까지 다시 — 서버가 '없음'이라고 한 것(SynoError)은 바로 포기
                 var bmp: Bitmap? = null
                 for (i in 0..2) {
-                    bmp = try { get(ctx, ns, unitId, cacheKey, size, type) } catch (e: SynoError) { null } catch (e: Exception) { if (i < 2 && iv.tag == key) { Thread.sleep(800L * (i + 1)); continue }; null }
+                    bmp = try { get(ctx, ns, unitId, cacheKey, size, type) } catch (e: SynoError) { noThumb["$ns|$type|$cacheKey"] = System.currentTimeMillis(); null } catch (e: Exception) { if (i < 2 && iv.tag == key) { Thread.sleep(800L * (i + 1)); continue }; null }
                     break
                 }
                 main.post { if (iv.tag == key) { if (bmp != null) iv.setImageBitmap(bmp); onDone?.invoke(bmp) } }
@@ -77,22 +83,23 @@ object Thumbs {
         val key = "$ns|$type|$cacheKey|$size"
         mem.get(key)?.let { return it }
         val f = File(disk(ctx), "${type}_${cacheKey}_$size.jpg".replace('/', '_'))
-        if (f.length() > 0) decode(f.path, size)?.let { f.setLastModified(System.currentTimeMillis()); mem.put(key, it); return it }
+        if (f.length() > 0) decode(f.path, size)?.let { f.setLastModified(System.currentTimeMillis()); if (size != "xl") mem.put(key, it); return it }
         val tmp = File(f.path + ".part")
         Syno(ctx).thumbStream(ns, unitId, cacheKey, size, type).use { inp -> tmp.outputStream().use { inp.copyTo(it, 64 * 1024) } }
         if (!tmp.renameTo(f)) { tmp.delete(); return null }
         trim(f.length())
         val b = decode(f.path, size) ?: return null
-        mem.put(key, b)
+        if (size != "xl") mem.put(key, b)   // 큰 그림(뷰어용 1280)은 메모리에 두지 않음 — 목록의 작은 썸네일이 밀려나지 않게
         return b
     }
 
     /** 휴대폰에만 있는 사진: 안드로이드가 만들어 둔 썸네일 */
     fun loadLocal(iv: ImageView, uri: String, onDone: (Bitmap?) -> Unit) {
         val key = "local|$uri"
+        val same = iv.tag == key && iv.drawable != null
         iv.tag = key
         mem.get(key)?.let { b -> iv.setImageBitmap(b); onDone(b); return }
-        iv.setImageDrawable(null)
+        if (!same) iv.setImageDrawable(null)
         val ctx = iv.context.applicationContext
         pool.execute {
             if (iv.tag != key) return@execute
@@ -107,6 +114,9 @@ object Thumbs {
         val key = "$ns|orig|${it.cacheKey}|sm"
         iv.tag = key
         mem.get(key)?.let { b -> iv.setImageBitmap(b); onDone(b); return }
+        File(disk(ctx0(iv)), "orig_${it.cacheKey}_320.jpg".replace('/', '_')).takeIf { f -> f.length() > 0 }?.let { f ->   // 전에 만든 것: 바로
+            BitmapFactory.decodeFile(f.path)?.let { b -> mem.put(key, b); iv.setImageBitmap(b); onDone(b); return }
+        }
         if (it.video || it.size <= 0 || it.size > 8L * 1024 * 1024) { onDone(null); return }
         val ctx = iv.context.applicationContext
         net.execute {
@@ -207,8 +217,10 @@ object Thumbs {
     /** 칸에 동영상의 한 장면을 넣음: 받아 둔 원본이 있으면 거기서, 없으면 NAS 의 원본에서 필요한 부분만 읽어 (Range) */
     fun loadVideoFrame(iv: ImageView, ns: String, it: Item, onDone: (Bitmap?) -> Unit) {
         val key = "$ns|vframe|${it.id}_${it.size}|sm"
+        val same = iv.tag == key && iv.drawable != null
         iv.tag = key
         mem.get(key)?.let { b -> iv.setImageBitmap(b); onDone(b); return }
+        if (!same) iv.setImageDrawable(null)
         val ctx = iv.context.applicationContext
         vid.execute {
             if (iv.tag != key) return@execute

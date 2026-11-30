@@ -21,8 +21,8 @@ data class Item(
     val local: String? = null,   // 휴대폰에만 있는 파일이면 그 content:// 주소 (id 는 음수)
     val thumbSt: String = "",   // 시놀로지 썸네일 상태: ready · converting(만드는 중) · broken …
 ) {
-    /** 시놀로지가 아직 썸네일을 못 만든 동영상 — DSM 7.2.2 부터 HEVC·H.264 는 서버가 만들지 않음 (그동안 서버는 기본 그림을 줌) */
-    val noServerThumb get() = video && thumbSt.isNotEmpty() && thumbSt != "ready"
+    /** 시놀로지가 아직 썸네일을 못 만든 것 — 동영상은 DSM 7.2.2 부터 서버가 만들지 않음, 사진은 막 올라와 만드는 중 (그동안 서버는 기본 그림이나 오류를 줌) */
+    val noServerThumb get() = thumbSt.isNotEmpty() && thumbSt != "ready"
     val video get() = type == "video"
     val live get() = type == "live"
     companion object {

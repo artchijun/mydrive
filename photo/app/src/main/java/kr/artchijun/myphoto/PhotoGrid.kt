@@ -325,7 +325,7 @@ class PhotoGrid(
         else {
             val none = { o: android.graphics.Bitmap? -> if (o == null) { iv.scaleType = ImageView.ScaleType.CENTER; iv.setImageDrawable(Glyph(if (it.video) "film" else "image", ui.sub)) } }
             // 서버 썸네일이 없는 동영상: 서버가 주는 기본 그림 대신 동영상에서 직접 장면을 뜸
-            if (it.noServerThumb) Thumbs.loadVideoFrame(iv, ns, it, none)
+            if (it.noServerThumb || Thumbs.serverMissing(ns, it.cacheKey)) { if (it.video) Thumbs.loadVideoFrame(iv, ns, it, none) else Thumbs.loadFromOriginal(iv, ns, it, none) }
             else Thumbs.load(iv, ns, it.unitId, it.cacheKey, "sm") { b -> if (b == null) { if (it.video) Thumbs.loadVideoFrame(iv, ns, it, none) else Thumbs.loadFromOriginal(iv, ns, it, none) } }
         }
         (c.getChildAt(1) as LinearLayout).apply {
