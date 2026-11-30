@@ -50,6 +50,8 @@ class Syno(ctx: Context) {
     companion object {
         @Volatile private var base: String? = null
         @Volatile private var baseAt = 0L
+        @Volatile private var lastGood: String? = null
+        private val checkLock = Any()
         private val loginLock = Any()
         /** 밖에서 이보다 큰 파일은 나눠 올림 (Cloudflare 터널은 요청 하나에 100MB 까지) */
         const val SPLIT_OVER = 90L * 1024 * 1024
@@ -79,16 +81,24 @@ class Syno(ctx: Context) {
     // ---------- 주소 고르기: 집 안 주소가 닿으면 그것, 아니면 밖 주소 ----------
     private fun reachable(s: String): Boolean = try {
         val c = URL("$s/webapi/query.cgi?api=SYNO.API.Info&version=1&method=query&query=SYNO.API.Auth").openConnection() as HttpURLConnection
-        c.connectTimeout = 2500; c.readTimeout = 4000
+        val home = s == pf.home
+        c.connectTimeout = if (home) 2500 else 6000; c.readTimeout = if (home) 4000 else 10000   // 밖(터널)은 멀어서 넉넉히
         val ok = c.responseCode == 200; c.disconnect(); ok
     } catch (e: Exception) { false }
 
+    /**
+     * 지금 쓸 서버 주소. 한 번에 한 스레드만 확인 (썸네일 수십 개가 동시에 확인하다 함께 실패하지 않게).
+     * 확인이 모두 실패해도 바로 전에 닿던 곳이 있으면 그곳을 씀 (터널이 잠깐 끊긴 것일 수 있음) — 1분 뒤 다시 확인.
+     */
     fun server(force: Boolean = false): String {
-        val b = base
-        if (b != null && !force && System.currentTimeMillis() - baseAt < 5 * 60_000) return b
-        for (s in pf.servers) if (reachable(s)) { base = s; baseAt = System.currentTimeMillis(); return s }
-        base = null
-        throw IOException("시놀로지에 닿지 않습니다 (집 와이파이나 인터넷 연결을 확인하세요)")
+        base?.let { b -> if (!force && System.currentTimeMillis() - baseAt < 5 * 60_000) return b }
+        synchronized(checkLock) {
+            base?.let { b -> if (!force && System.currentTimeMillis() - baseAt < 5 * 60_000) return b }   // 기다리는 동안 다른 스레드가 확인함
+            for (s in pf.servers) if (reachable(s)) { base = s; lastGood = s; baseAt = System.currentTimeMillis(); return s }
+            lastGood?.takeIf { g -> g in pf.servers }?.let { g -> base = g; baseAt = System.currentTimeMillis() - 4 * 60_000; return g }
+            base = null
+            throw IOException("시놀로지에 닿지 않습니다 (집 와이파이나 인터넷 연결을 확인하세요)")
+        }
     }
     val serverOrNull: String? get() = base
 

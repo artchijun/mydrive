@@ -43,9 +43,10 @@ object Thumbs {
     /** iv 에 썸네일을 넣음. 같은 칸이 다른 사진으로 재활용되면 늦게 온 그림은 버림 */
     fun load(iv: ImageView, ns: String, unitId: Long, cacheKey: String, size: String, type: String = "unit", onDone: ((Bitmap?) -> Unit)? = null) {
         val key = "$ns|$type|$cacheKey|$size"
+        val same = iv.tag == key && iv.drawable != null   // 같은 사진을 다시 그리는 것(목록 새로 고침): 있던 그림을 지우지 않음
         iv.tag = key
         mem.get(key)?.let { iv.setImageBitmap(it); onDone?.invoke(it); return }
-        iv.setImageDrawable(null)
+        if (!same) iv.setImageDrawable(null)
         val ctx = iv.context.applicationContext
         pool.execute {
             if (iv.tag != key) return@execute   // 이미 다른 사진 칸이 됨
@@ -55,7 +56,12 @@ object Thumbs {
             // ② NAS 에서 (많이 함께)
             net.execute {
                 if (iv.tag != key) return@execute
-                val bmp = try { get(ctx, ns, unitId, cacheKey, size, type) } catch (e: Exception) { null }
+                // 연결이 잠깐 끊긴 것(터널)이면 두 번까지 다시 — 서버가 '없음'이라고 한 것(SynoError)은 바로 포기
+                var bmp: Bitmap? = null
+                for (i in 0..2) {
+                    bmp = try { get(ctx, ns, unitId, cacheKey, size, type) } catch (e: SynoError) { null } catch (e: Exception) { if (i < 2 && iv.tag == key) { Thread.sleep(800L * (i + 1)); continue }; null }
+                    break
+                }
                 main.post { if (iv.tag == key) { if (bmp != null) iv.setImageBitmap(bmp); onDone?.invoke(bmp) } }
             }
         }

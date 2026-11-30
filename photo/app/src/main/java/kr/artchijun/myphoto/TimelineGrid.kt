@@ -430,17 +430,20 @@ class TimelineGrid(
             if (rows.size < 60) return false
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> {
-                    // 손잡이 근처(오른쪽 끝)를 눌렀을 때만 잡음
-                    if (e.x < width - thumbW - ui.dpf(14f) || alpha < 0.3f) return false   // 숨어 있을 때는 칸 누르기로
-                    dragging = true; parent.requestDisallowInterceptTouchEvent(true); show(); moveTo(e.y); return true
+                    // 보이는 손잡이 자체를 눌렀을 때만 잡음 — 숨어 있거나, 오른쪽 끝의 다른 높이를 누르면 칸 누르기·넘기기로
+                    val slop = ui.dpf(16f)
+                    if (alpha < 0.9f || e.x < width - thumbW - ui.dpf(8f) || e.y < thumbY - slop || e.y > thumbY + thumbH + slop) return false
+                    grab = e.y - thumbY   // 누른 자리를 기준으로 끎 (손잡이가 손가락 밑으로 튀지 않게)
+                    dragging = true; parent.requestDisallowInterceptTouchEvent(true); show(); invalidate(); return true
                 }
                 MotionEvent.ACTION_MOVE -> { if (dragging) moveTo(e.y); return dragging }
                 MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { dragging = false; show(); invalidate(); return true }
             }
             return false
         }
+        private var grab = 0f
         private fun moveTo(y: Float) {
-            thumbY = (y - thumbH / 2).coerceIn(0f, usable)
+            thumbY = (y - grab).coerceIn(0f, usable)
             val row = ((thumbY / usable) * (rows.size - 1)).toInt().coerceIn(0, rows.size - 1)
             list.setSelection(row)
             val r = rows[row]
