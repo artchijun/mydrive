@@ -112,7 +112,8 @@ class MainActivity : Activity(), Transfers.Listener {
     private lateinit var xferBar: ProgressBar
     private lateinit var drawer: FrameLayout
     private lateinit var drawerBody: LinearLayout
-    // 동기화 폴더(또는 그 안)를 볼 때 경로 막대 아래에 뜨는 줄: ⟳ 이름 · 방향 · 언제 / 지난 결과·진행 / [지금 동기화]
+    // 동기화 폴더(또는 그 안)를 볼 때 목록 아래(상태줄 위)에 뜨는 얇은 줄: ⟳ 언제 · 지난 결과(또는 진행) [동기화]
+    //   이름·방향은 줄을 길게 누르거나 눌러서 여는 동기화 설정에서
     private lateinit var syncBar: LinearLayout
     private lateinit var syncTitle: TextView
     private lateinit var syncSub: TextView
@@ -281,6 +282,7 @@ class MainActivity : Activity(), Transfers.Listener {
         val top = if (l.kind == "local") fs.file(l).path == p.local else l.path == p.rpath
         syncTitle.text = (if (top) "동기화 폴더" else "동기화 폴더 ‘${p.name}’ 안") + " · " + SyncActivity.DIR_SHORT[p.dir] + " · " + (if (p.on) SyncActivity.whenText(p) else "꺼 둠") +
             (if (ps.size > 1) " (외 ${ps.size - 1}개)" else "")
+        syncBar.contentDescription = syncTitle.text.toString() + " — 눌러서 동기화 설정 열기"
         val c = Sync.cur
         val ids = ps.map { it.id }
         val busy = c != null && c.id in ids
@@ -294,16 +296,16 @@ class MainActivity : Activity(), Transfers.Listener {
         } else {
             syncProg.visibility = View.GONE
             val st = Sync.status(this, p.id)
-            val t = Fmt.shortTime(st.time)
+            val t = Fmt.ago(st.time)
             val waiting = ids.any { it in Sync.pendingIds(this) }
             syncSub.setTextColor(if (waiting) ui.accent else if (st.err || st.held > 0) ui.red else ui.sub)
             syncSub.text = when {
                 waiting -> "곧 동기화합니다"
                 st.held > 0 -> "지울 것이 많아 멈춤 (${st.held}개) — 눌러서 확인"
                 st.msg.isEmpty() -> "아직 동기화하지 않았습니다"
-                t.isEmpty() -> "지난번: " + st.msg
-                else -> "지난번 $t · ${st.msg}"
-            }
+                t.isEmpty() -> st.msg
+                else -> "$t · ${st.msg}"
+            } + (if (!p.on) " · 자동 꺼 둠" else "")
         }
         val finished = syncWasBusy && !busy
         syncWasBusy = busy
@@ -373,19 +375,20 @@ class MainActivity : Activity(), Transfers.Listener {
 
         // 동기화 줄
         syncTitle = ui.label("", 14f, ui.text, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END }
-        syncSub = ui.label("", 12f, ui.sub).apply { maxLines = 2; ellipsize = TextUtils.TruncateAt.END; layoutParams = ui.lp(top = 1) }
-        val syncBtn = ui.label("지금 동기화", 13.5f, ui.onAccent, bold = true).apply {
-            setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(8)); background = ui.press(ui.round(ui.accent, 6), 6)
+        syncSub = ui.label("", 14f, ui.sub).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END }
+        val syncBtn = ui.label("동기화", 13.5f, ui.onAccent, bold = true).apply {
+            setPadding(ui.dp(14), ui.dp(5), ui.dp(14), ui.dp(5)); background = ui.press(ui.round(ui.accent, 16), 16)
             contentDescription = "이 동기화 폴더를 지금 NAS와 맞춤"; setOnClickListener { syncHereNow() }
         }
         syncProg = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 1000; progressTintList = android.content.res.ColorStateList.valueOf(ui.accent); visibility = View.GONE; layoutParams = ui.lp(h = ui.dp(4), top = 4)
         }
-        syncBar = ui.col(ui.row(ImageView(this).apply { setImageDrawable(g("refresh", ui.accent)); layoutParams = LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)) },
-            ui.col(syncTitle, syncSub).apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(10); rightMargin = ui.dp(8) } }, syncBtn), syncProg).apply {
-            setPadding(ui.dp(14), ui.dp(7), ui.dp(10), ui.dp(7)); visibility = View.GONE
-            background = ui.press(android.graphics.drawable.ColorDrawable(if (ui.dark) Color.parseColor("#16303D") else Color.parseColor("#E3EEFC")))
+        syncBar = ui.col(ui.row(ImageView(this).apply { setImageDrawable(g("refresh", ui.accent)); layoutParams = LinearLayout.LayoutParams(ui.dp(18), ui.dp(18)) },
+            syncSub.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(10); rightMargin = ui.dp(8) } }, syncBtn), syncProg).apply {
+            setPadding(ui.dp(14), ui.dp(6), ui.dp(10), ui.dp(6)); visibility = View.GONE
+            background = ui.press(android.graphics.drawable.ColorDrawable(ui.panel))
             contentDescription = "동기화 폴더 — 눌러서 동기화 설정 열기"; setOnClickListener { SyncActivity.open(this@MainActivity) }
+            setOnLongClickListener { toast(syncTitle.text.toString()); true }   // 이름·방향·언제 맞추는지
         }
 
         list = ListView(this).apply {
@@ -440,7 +443,7 @@ class MainActivity : Activity(), Transfers.Listener {
         xMore.setOnClickListener { showTransfers() }
 
         val line = { View(this).apply { setBackgroundColor(ui.line); layoutParams = ui.lp(h = 1) } }
-        val main = ui.col(top, tabs, line(), pathBar, syncBar, banner, listBox.apply { layoutParams = ui.lp(h = 0, weight = 1f) }, line(), pasteBar, xfer, selBar, status.apply { layoutParams = ui.lp(h = ui.dp(36)) }).apply { setBackgroundColor(ui.bg) }
+        val main = ui.col(top, tabs, line(), pathBar, banner, listBox.apply { layoutParams = ui.lp(h = 0, weight = 1f) }, line(), syncBar, pasteBar, xfer, selBar, status.apply { layoutParams = ui.lp(h = ui.dp(36)) }).apply { setBackgroundColor(ui.bg) }
 
         // 왼쪽 메뉴 (덮개 + 판)
         drawerBody = ui.col().apply { setPadding(0, ui.dp(8), 0, ui.dp(24)) }
