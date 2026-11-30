@@ -19,7 +19,10 @@ data class Item(
     val w: Int, val h: Int, val orient: Int, val fav: Boolean, val indexed: Long = 0,   // indexed: 시놀로지에 들어온 때 (ms)
     val dur: Long = 0,   // 동영상 길이 (ms, 모르면 0)
     val local: String? = null,   // 휴대폰에만 있는 파일이면 그 content:// 주소 (id 는 음수)
+    val thumbSt: String = "",   // 시놀로지 썸네일 상태: ready · converting(만드는 중) · broken …
 ) {
+    /** 시놀로지가 아직 썸네일을 못 만든 동영상 — DSM 7.2.2 부터 HEVC·H.264 는 서버가 만들지 않음 (그동안 서버는 기본 그림을 줌) */
+    val noServerThumb get() = video && thumbSt.isNotEmpty() && thumbSt != "ready"
     val video get() = type == "video"
     val live get() = type == "live"
     companion object {
@@ -30,7 +33,7 @@ data class Item(
             return Item(o.optLong("id"), o.optString("filename"), o.optLong("filesize"), o.optLong("time"), o.optString("type"),
                 o.optLong("folder_id"), th?.optString("cache_key") ?: "", th?.optLong("unit_id", o.optLong("id")) ?: o.optLong("id"),
                 res?.optInt("width") ?: 0, res?.optInt("height") ?: 0, a?.optInt("orientation", 1) ?: 1, a?.optBoolean("favorite") ?: false, o.optLong("indexed_time"),
-                a?.optJSONObject("video_meta")?.optLong("duration") ?: 0)
+                a?.optJSONObject("video_meta")?.optLong("duration") ?: 0, thumbSt = th?.optString("sm") ?: "")
         }
     }
 }

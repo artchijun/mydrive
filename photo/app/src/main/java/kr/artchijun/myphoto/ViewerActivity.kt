@@ -35,7 +35,8 @@ import java.util.concurrent.Executors
 
 /**
  * 사진 보기: 옆으로 넘기기, 두 손가락 확대, 두 번 눌러 확대. 먼저 큰 썸네일(1280)을 바로 보이고,
- * 확대하면 원본을 받아 바꿔 끼움. 동영상은 받지 않고 바로 재생 (시놀로지의 Streaming).
+ * 확대하면 원본을 받아 바꿔 끼움. 동영상은 원본을 먼저 받아(진행 막대) 휴대폰에서 재생 — 소리·화면이 파일 앞뒤로
+ * 떨어진 동영상은 NAS 에서 바로 재생하면 조각을 오가며 멈춤. 아주 큰 동영상(400MB 넘음)만 바로 재생.
  * 아래 단추: 정보 · 즐겨찾기 · 휴대폰에 저장 · 공유 · 지우기
  */
 class ViewerActivity : Activity() {
@@ -57,7 +58,7 @@ class ViewerActivity : Activity() {
     private lateinit var ph: Photos
     private val bg = Executors.newFixedThreadPool(3)
     private var index = 0
-    private var seq = 0
+    @Volatile private var seq = 0
     private lateinit var stage: FrameLayout
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
@@ -187,17 +188,7 @@ class ViewerActivity : Activity() {
     }
 
     /** 원본을 앱 캐시에 받음 (공유·저장에도 씀) */
-    private fun fetchOriginal(it: Item): File {
-        val dir = File(cacheDir, "orig").apply { mkdirs() }
-        val f = File(dir, "${it.id}_${it.name}")
-        if (f.length() == it.size && it.size > 0) return f
-        dir.listFiles()?.sortedBy { x -> x.lastModified() }?.let { all -> var sum = all.sumOf { x -> x.length() }; for (x in all) { if (sum < 500L * 1024 * 1024) break; sum -= x.length(); x.delete() } }
-        val syno = Syno(this)
-        val tmp = File(f.path + ".part")
-        syno.open({ syno.originalUrl(ViewerActivity.ns, it) }, 120_000).inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it, 256 * 1024) } }
-        if (!tmp.renameTo(f)) throw java.io.IOException("저장하지 못함")
-        return f
-    }
+    private fun fetchOriginal(it: Item): File = Thumbs.fetchOriginal(this, ViewerActivity.ns, it) ?: throw java.io.IOException("멈춤")
 
     /** 원본이 너무 크면 화면에 맞게 줄여서 (메모리 보호) — 방향(EXIF)도 바르게 */
     private fun decodeLimited(f: File): Bitmap? = try {
@@ -211,29 +202,73 @@ class ViewerActivity : Activity() {
     } catch (e: Exception) { null }
 
     private fun playVideo(it: Item) {
+        val my = seq
         val vv = VideoView(this)
         val mc = MediaController(this); mc.setAnchorView(vv); vv.setMediaController(mc)
         stage.addView(vv, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        // 재생이 시작될 때까지 보이는 그림: 시놀로지 썸네일 또는 직접 뜬 장면
+        val poster = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.BLACK) }
+        stage.addView(poster, FrameLayout.LayoutParams(-1, -1))
+        val ns = ViewerActivity.ns
+        (if (it.noServerThumb) Thumbs.cached("$ns|vframe|${it.id}_${it.size}|sm") else Thumbs.cached("$ns|unit|${it.cacheKey}|sm"))?.let { b -> poster.setImageBitmap(b) }
+        if (it.local == null) bg.execute {
+            val b = (if (it.noServerThumb) null else try { Thumbs.get(this, ns, it.unitId, it.cacheKey, "xl") } catch (e: Exception) { null })
+                ?: try { Thumbs.videoFrame(this, ns, it, 720) } catch (e: Throwable) { null }
+            runOnUiThread { if (my == seq && b != null && poster.visibility == View.VISIBLE) poster.setImageBitmap(b) }
+        }
+        // 받는 중 표시: 진행 막대 + "12.3 / 42.5 MB"
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        val note = ui.label("", 13f, Color.WHITE).apply { gravity = Gravity.CENTER; setShadowLayer(4f, 0f, 1f, Color.BLACK) }
+        val box = ui.col(note, bar).apply { setPadding(ui.dp(40), 0, ui.dp(40), 0); visibility = View.GONE }
+        stage.addView(box, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         spin.visibility = View.VISIBLE
-        val my = seq
-        bg.execute {
-            val url = if (it.local != null) it.local else try { Syno(this).originalUrl(ViewerActivity.ns, it) } catch (e: Exception) { null }
-            runOnUiThread {
-                if (my != seq) return@runOnUiThread
-                if (url == null) { spin.visibility = View.GONE; Toast.makeText(this, "동영상을 열지 못했습니다", Toast.LENGTH_SHORT).show(); return@runOnUiThread }
-                vv.setVideoURI(Uri.parse(url))
-                vv.setOnPreparedListener { spin.visibility = View.GONE; vv.start() }
-                vv.setOnErrorListener { _, _, _ -> spin.visibility = View.GONE; Toast.makeText(this, "이 동영상은 재생하지 못했습니다 — 공유로 다른 앱에서 열어 보세요", Toast.LENGTH_LONG).show(); true }
+
+        fun start(uri: Uri) {
+            box.visibility = View.GONE
+            vv.setVideoURI(uri)
+            vv.setOnPreparedListener { mp ->
+                spin.visibility = View.GONE
+                mp.setOnInfoListener { _, what, _ -> if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) poster.visibility = View.GONE; false }
+                vv.start()
+            }
+            vv.setOnErrorListener { _, _, _ -> spin.visibility = View.GONE; Toast.makeText(this, "이 동영상은 재생하지 못했습니다 — 공유로 다른 앱에서 열어 보세요", Toast.LENGTH_LONG).show(); true }
+        }
+        when {
+            it.local != null -> start(Uri.parse(it.local))
+            Thumbs.origReady(this, it) != null -> start(Uri.fromFile(Thumbs.origReady(this, it)))
+            it.size > 400L * 1024 * 1024 -> bg.execute {   // 아주 큰 것은 받지 않고 바로
+                val url = try { Syno(this).originalUrl(ns, it) } catch (e: Exception) { null }
+                runOnUiThread { if (my != seq) return@runOnUiThread; if (url == null) { spin.visibility = View.GONE; Toast.makeText(this, "동영상을 열지 못했습니다", Toast.LENGTH_SHORT).show() } else start(Uri.parse(url)) }
+            }
+            else -> {
+                spin.visibility = View.GONE; box.visibility = View.VISIBLE
+                note.text = "동영상 받는 중 · ${Fmt.size(it.size)}"
+                val t0 = System.currentTimeMillis()
+                bg.execute {
+                    val f = try {
+                        Thumbs.fetchOriginal(this, ns, it, progress = { n ->
+                            runOnUiThread {
+                                if (my != seq) return@runOnUiThread
+                                bar.progress = if (it.size > 0) (n * 1000 / it.size).toInt() else 0
+                                val sec = (System.currentTimeMillis() - t0) / 1000.0
+                                val speed = if (sec > 0.5) "  ·  ${Fmt.size((n / sec).toLong())}/s" else ""
+                                note.text = "동영상 받는 중  ${Fmt.size(n)} / ${Fmt.size(it.size)}$speed"
+                            }
+                        }, canceled = { my != seq || isDestroyed })
+                    } catch (e: Exception) { runOnUiThread { if (my == seq) { note.text = "받지 못했습니다 (${e.message ?: "연결 끊김"}) — 다시 열면 이어 받습니다"; bar.visibility = View.GONE } }; null }
+                    if (f != null) runOnUiThread { if (my == seq) start(Uri.fromFile(f)) }
+                }
             }
         }
         // 옆으로 밀어 넘기기
         val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-                if (e1 != null && Math.abs(vx) > Math.abs(vy) * 1.5f && Math.abs(e2.x - e1.x) > vv.width / 6) { turn(if (vx < 0) 1 else -1); return true }
+                if (e1 != null && Math.abs(vx) > Math.abs(vy) * 1.5f && Math.abs(e2.x - e1.x) > stage.width / 6) { turn(if (vx < 0) 1 else -1); return true }
                 return false
             }
         })
-        vv.setOnTouchListener { _, e -> gd.onTouchEvent(e); if (e.action == MotionEvent.ACTION_UP) { if (mc.isShowing) mc.hide() else mc.show() }; true }
+        val touch = View.OnTouchListener { _, e -> if (!gd.onTouchEvent(e) && e.action == MotionEvent.ACTION_UP) { if (mc.isShowing) mc.hide() else mc.show() }; true }
+        vv.setOnTouchListener(touch); poster.setOnTouchListener(touch)
     }
 
     // ---------- 단추 ----------

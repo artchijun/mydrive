@@ -136,6 +136,105 @@ object Thumbs {
         for (x in files) { if (diskUsed <= DISK_MAX * 8 / 10) break; diskUsed -= x.length(); x.delete() }
     }
 
+    // ---------- 원본 받기 (동영상 재생·공유·저장에 같이 씀) ----------
+    private const val ORIG_MAX = 1024L * 1024 * 1024
+    fun origFile(ctx: Context, it: Item): File = File(File(ctx.cacheDir, "orig").apply { mkdirs() }, "${it.id}_${it.name}")
+    fun origReady(ctx: Context, it: Item): File? = origFile(ctx, it).takeIf { f -> it.size > 0 && f.length() == it.size }
+
+    /**
+     * 일하는 스레드에서: 원본을 앱 캐시에 받음. 받다 멈춘 것(.part)은 이어서 받음.
+     * progress(받은 바이트), canceled() 가 참이면 멈추고 null (받은 데까지는 남겨 둠)
+     */
+    fun fetchOriginal(ctx: Context, ns: String, it: Item, progress: (Long) -> Unit = {}, canceled: () -> Boolean = { false }): File? {
+        val f = origFile(ctx, it)
+        if (it.size > 0 && f.length() == it.size) { f.setLastModified(System.currentTimeMillis()); return f }
+        val dir = f.parentFile!!
+        dir.listFiles()?.filter { x -> x != f && !x.name.endsWith(".part") }?.sortedBy { x -> x.lastModified() }?.let { all ->
+            var sum = all.sumOf { x -> x.length() } + it.size
+            for (x in all) { if (sum < ORIG_MAX) break; sum -= x.length(); x.delete() }
+        }
+        val tmp = File(f.path + ".part")
+        val syno = Syno(ctx)
+        var have = tmp.length()
+        var c: java.net.HttpURLConnection? = null
+        if (have > 0) {   // 이어받기: 서버가 Range 를 받아 주면(206) 뒤에 붙임
+            c = try {
+                (java.net.URL(syno.originalUrl(ns, it)).openConnection() as java.net.HttpURLConnection).apply {
+                    connectTimeout = 10_000; readTimeout = 60_000; setRequestProperty("Range", "bytes=$have-")
+                    if (responseCode != 206 || contentType?.startsWith("video") == false && contentType?.startsWith("application/json") == true) { disconnect(); throw java.io.IOException() }
+                }
+            } catch (e: Exception) { null }
+            if (c == null) { tmp.delete(); have = 0 }
+        }
+        val conn = c ?: syno.open({ syno.originalUrl(ns, it) }, 60_000)
+        try {
+            conn.inputStream.use { inp ->
+                java.io.FileOutputStream(tmp, have > 0).use { out ->
+                    val buf = ByteArray(256 * 1024)
+                    var last = 0L
+                    progress(have)
+                    while (true) {
+                        if (canceled()) return null
+                        val n = inp.read(buf); if (n < 0) break
+                        out.write(buf, 0, n); have += n
+                        val now = System.currentTimeMillis(); if (now - last > 150) { last = now; progress(have) }
+                    }
+                }
+            }
+        } finally { conn.disconnect() }
+        progress(have)
+        if (it.size > 0 && have != it.size) throw java.io.IOException("받은 크기가 맞지 않음")
+        if (!tmp.renameTo(f)) throw java.io.IOException("저장하지 못함")
+        return f
+    }
+
+    // ---------- 동영상 첫 화면 (시놀로지가 아직 썸네일을 못 만든 동영상) ----------
+    private val vid = lifo(2)
+
+    /** 칸에 동영상의 한 장면을 넣음: 받아 둔 원본이 있으면 거기서, 없으면 NAS 의 원본에서 필요한 부분만 읽어 (Range) */
+    fun loadVideoFrame(iv: ImageView, ns: String, it: Item, onDone: (Bitmap?) -> Unit) {
+        val key = "$ns|vframe|${it.id}_${it.size}|sm"
+        iv.tag = key
+        mem.get(key)?.let { b -> iv.setImageBitmap(b); onDone(b); return }
+        val ctx = iv.context.applicationContext
+        vid.execute {
+            if (iv.tag != key) return@execute
+            val b = try { videoFrame(ctx, ns, it, 320) } catch (e: Throwable) { android.util.Log.w("Myphoto", "동영상 장면을 뜨지 못함: ${it.name}", e); null }
+            main.post { if (iv.tag == key) { if (b != null) iv.setImageBitmap(b); onDone(b) } }
+        }
+    }
+
+    /** 일하는 스레드에서: 동영상의 한 장면 (짧은 변이 min 정도). 만든 것은 디스크·메모리 캐시에 */
+    fun videoFrame(ctx: Context, ns: String, it: Item, min: Int = 320): Bitmap? {
+        val key = "$ns|vframe|${it.id}_${it.size}|" + (if (min <= 320) "sm" else "$min")
+        mem.get(key)?.let { return it }
+        val f = File(disk(ctx), "vframe_${it.id}_${it.size}_$min.jpg")
+        if (f.length() > 0) BitmapFactory.decodeFile(f.path)?.let { b -> mem.put(key, b); return b }
+        val mmr = android.media.MediaMetadataRetriever()
+        try {
+            val local = origReady(ctx, it)
+            if (local != null) mmr.setDataSource(local.path)
+            else if (it.local != null) mmr.setDataSource(ctx, android.net.Uri.parse(it.local))
+            else mmr.setDataSource(Syno(ctx).originalUrl(ns, it), HashMap())
+            val dur = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0
+            val at = minOf(1_000_000L, dur * 1000 / 3)   // 1초쯤 (짧으면 앞쪽 1/3) — 맨 첫 장면은 까만 경우가 많음
+            val vw = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+            val vh = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+            val rot = mmr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            val box = min * 3 / 2
+            var b = (if (vw > 0 && vh > 0) mmr.getScaledFrameAtTime(at, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC, box, box) else null)
+                ?: mmr.getFrameAtTime(at, android.media.MediaMetadataRetriever.OPTION_CLOSEST_SYNC) ?: return null
+            // 세로로 찍은 동영상: 장면이 아직 눕혀져 있으면 돌림 (기기에 따라 이미 돌려서 줌)
+            if ((rot == 90 || rot == 270) && vw > 0 && vh > 0 && (b.width > b.height) == (vw > vh))
+                b = Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(rot.toFloat()) }, true)
+            val s = minOf(b.width, b.height)
+            if (s > min * 5 / 4) b = Bitmap.createScaledBitmap(b, b.width * min / s, b.height * min / s, true)
+            f.outputStream().use { out -> b.compress(Bitmap.CompressFormat.JPEG, 85, out) }; trim(f.length())
+            mem.put(key, b)
+            return b
+        } finally { try { mmr.release() } catch (e: Exception) {} }
+    }
+
     fun clear(ctx: Context) { mem.evictAll(); disk(ctx).listFiles()?.forEach { it.delete() }; diskUsed = 0 }
     fun diskSize(ctx: Context): Long = disk(ctx).listFiles()?.sumOf { it.length() } ?: 0
 }

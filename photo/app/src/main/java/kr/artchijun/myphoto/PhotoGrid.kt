@@ -322,7 +322,12 @@ class PhotoGrid(
         iv.scaleType = ImageView.ScaleType.CENTER_CROP
         // 시놀로지가 아직 썸네일을 못 만든 것: 작은 사진은 원본을 줄여 보여 주고, 그래도 안 되면 그림 표시
         if (it.local != null) Thumbs.loadLocal(iv, it.local) { b -> if (b == null) { iv.scaleType = ImageView.ScaleType.CENTER; iv.setImageDrawable(Glyph(if (it.video) "film" else "image", ui.sub)) } }
-        else Thumbs.load(iv, ns, it.unitId, it.cacheKey, "sm") { b -> if (b == null) Thumbs.loadFromOriginal(iv, ns, it) { o -> if (o == null) { iv.scaleType = ImageView.ScaleType.CENTER; iv.setImageDrawable(Glyph(if (it.video) "film" else "image", ui.sub)) } } }
+        else {
+            val none = { o: android.graphics.Bitmap? -> if (o == null) { iv.scaleType = ImageView.ScaleType.CENTER; iv.setImageDrawable(Glyph(if (it.video) "film" else "image", ui.sub)) } }
+            // 서버 썸네일이 없는 동영상: 서버가 주는 기본 그림 대신 동영상에서 직접 장면을 뜸
+            if (it.noServerThumb) Thumbs.loadVideoFrame(iv, ns, it, none)
+            else Thumbs.load(iv, ns, it.unitId, it.cacheKey, "sm") { b -> if (b == null) { if (it.video) Thumbs.loadVideoFrame(iv, ns, it, none) else Thumbs.loadFromOriginal(iv, ns, it, none) } }
+        }
         (c.getChildAt(1) as LinearLayout).apply {
             visibility = if (it.video) View.VISIBLE else View.GONE
             // 칸이 좁으면(7칸 이상) 길이는 빼고 ▶ 만
