@@ -261,11 +261,14 @@ class ViewerActivity : Activity() {
                     note.textSize = 11f; box.setPadding(ui.dp(16), 0, ui.dp(16), 0)
                     (box.layoutParams as FrameLayout.LayoutParams).apply { gravity = Gravity.TOP or Gravity.END; topMargin = ui.dp(64) }
                     bar.visibility = View.GONE
+                    val hist = ArrayDeque<Pair<Long, Long>>()   // (때, 받은 양) — 최근 3초 속도
                     val tick = object : Runnable { override fun run() {
                         if (my != seq || stream !== st) return
                         if (st.got >= it.size) { box.visibility = View.GONE; return }
+                        val now = System.currentTimeMillis(); hist.addLast(now to st.got); while (hist.size > 7) hist.removeFirst()
+                        val sp = hist.first().let { (t, g) -> if (now - t > 400) (st.got - g) * 1000 / (now - t) else -1 }
                         box.visibility = View.VISIBLE
-                        note.text = "받는 중 ${Fmt.size(st.got)} / ${Fmt.size(it.size)}"
+                        note.text = "받는 중 ${Fmt.size(st.got)} / ${Fmt.size(it.size)}" + (if (sp >= 0) " · ${Fmt.size(sp)}/s" else "")
                         note.postDelayed(this, 500)
                     } }
                     tick.run()

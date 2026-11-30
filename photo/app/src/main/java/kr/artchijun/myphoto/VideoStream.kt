@@ -23,6 +23,11 @@ class VideoStream(private val ctx: Context, private val ns: String, private val 
     companion object {
         /** 지금 받고 있는 것 (같은 원본을 공유·저장이 따로 받지 않고 기다리게) */
         val active = java.util.concurrent.ConcurrentHashMap<Long, VideoStream>()
+        private const val MAX_LANES = 4                  // 함께 여는 연결 수 — 먼 곳은 연결 하나가 느리므로 여럿으로 나눠 받음
+        private const val SEG = 4L * 1024 * 1024         // 새 줄은 다른 줄보다 이만큼 앞에서 시작
+        /** 파일 앞 4MB 는 1MB 씩 나눠 함께 받음 — 재생기는 앞 3MB 쯤을 읽고서야 파일 끝의 목차를 찾음 */
+        private fun seg(at: Long) = if (at < 4L * 1024 * 1024) 1L * 1024 * 1024 else SEG
+        private const val URGENT = 2                     // 재생기가 급히 찾는 곳은 이만큼 더 열 수 있음 (받던 줄을 끊지 않게)
     }
     val isDone get() = complete || closed
     private val size = it.size
@@ -34,9 +39,15 @@ class VideoStream(private val ctx: Context, private val ns: String, private val 
     private lateinit var server: ServerSocket
     @Volatile private var closed = false
     @Volatile private var complete = false
-    @Volatile private var mainPos = 0L          // 주 받기가 지금 받는 곳
-    @Volatile private var sideGen = 0           // 곁 받기 번호 (새로 시작하면 앞의 것은 멈춤)
-    @Volatile private var sidePos = -1L
+    /** 받는 줄 하나: start 부터 받다가 이미 받은 곳(다른 줄이 받은 곳)에 닿으면 끝 */
+    private class Lane(val id: Int, @Volatile var pos: Long) {
+        @Volatile var stop = false
+        @Volatile var used = System.currentTimeMillis()   // 재생기가 마지막으로 이 줄을 기다린 때
+    }
+    private val lanes = ArrayList<Lane>()        // 지금 받는 줄들 (lock 안에서만)
+    private var laneNo = 0
+    @Volatile private var focus = 0L             // 재생기가 마지막으로 찾은 곳 — 그 뒤부터 먼저 받음
+
     /** 받은 양 (바이트) — 화면 표시용 */
     @Volatile var got = 0L; private set
 
@@ -51,7 +62,7 @@ class VideoStream(private val ctx: Context, private val ns: String, private val 
         if (pre > 0) add(0, pre)
         server = ServerSocket(0, 8, InetAddress.getByName("127.0.0.1"))
         Thread({ accept() }, "VideoStream-serve").apply { isDaemon = true }.start()
-        Thread({ fetch(0, 0) }, "VideoStream-main").apply { isDaemon = true }.start()
+        // 받기는 재생기가 처음 찾을 때 시작 (어디부터 필요한지 그때 앎)
         val ext = it.name.substringAfterLast('.', "mp4").lowercase()
         return "http://127.0.0.1:${server.localPort}/v.$ext"
     }
@@ -71,6 +82,9 @@ class VideoStream(private val ctx: Context, private val ns: String, private val 
             }
         }
     }
+
+    private val born = System.currentTimeMillis()
+    private fun log(m: String) = android.util.Log.d("VStream", "${System.currentTimeMillis() - born}ms $m")
 
     // ---------- 받은 구간 ----------
     private fun add(a: Long, b: Long) {
@@ -94,61 +108,79 @@ class VideoStream(private val ctx: Context, private val ns: String, private val 
     }
 
     // ---------- NAS 에서 받기 ----------
-    /** from 부터 받음. gen==0 이면 주 받기(끝까지, 빈 곳을 모두 채움), 아니면 곁 받기(받은 곳에 닿거나 새 곁 받기가 생기면 멈춤) */
-    private fun fetch(from: Long, gen: Int) {
-        val main = gen == 0
+    /**
+     * (lock 안에서) 연결이 MAX_LANES 보다 적으면 새 줄을 엶: 재생기가 찾는 곳(focus) 뒤의 빈 곳부터,
+     * 이미 받는 줄이 곧 닿을 곳(SEG 안)은 건너뜀. 앞이 다 차면 파일 처음부터 남은 빈 곳.
+     */
+    private fun fill() {
+        while (!closed && !complete && lanes.size < MAX_LANES) {
+            var g = nextGap(focus).let { x -> if (x < 0) nextGap(0) else x }
+            var guard = 0
+            while (g >= 0 && guard++ < 64) {
+                val l = lanes.firstOrNull { l -> !l.stop && l.pos <= g && g - l.pos < seg(l.pos) } ?: break
+                g = nextGap(l.pos + seg(l.pos)).let { x -> if (x < 0) nextGap(0) else x }
+            }
+            if (g < 0 || lanes.any { l -> !l.stop && l.pos <= g && g - l.pos < seg(l.pos) }) return
+            startLane(g)
+        }
+    }
+    private fun startLane(p: Long) {
+        val l = Lane(++laneNo, p)
+        lanes += l
+        log("줄${l.id} 시작 @${p / 1024}K (찾는 곳 @${focus / 1024}K, 줄 ${lanes.size}개)")
+        Thread({ fetch(l) }, "VideoStream-lane").apply { isDaemon = true }.start()
+    }
+
+    /** 한 줄 받기: 받은 곳에 닿거나, 끝이거나, 멈추라 할 때까지. 끊기면 그 자리부터 다시 (5번까지) */
+    private fun fetch(lane: Lane) {
         val syno = Syno(ctx)
-        var pos = from
+        var pos = lane.pos
         var fails = 0
         val buf = ByteArray(128 * 1024)
-        while (!closed) {
-            pos = synchronized(lock) { nextGap(if (main) 0 else pos) }
-            if (pos < 0) break
-            if (!main && (gen != sideGen || pos - from > 32L * 1024 * 1024)) break
+        var done = false
+        while (!closed && !lane.stop && !done) {
+            if (synchronized(lock) { coveredEnd(pos) } >= 0) break
+            val t0 = System.currentTimeMillis()
             val c = try {
                 (URL(syno.originalUrl(ns, it)).openConnection() as HttpURLConnection).apply {
                     connectTimeout = 10_000; readTimeout = 30_000
                     setRequestProperty("Range", "bytes=$pos-")
-                    if (responseCode != 206) {
-                        val code = responseCode; disconnect()
-                        if (code == 200 && pos == 0L) { /* Range 를 모르는 서버: 처음부터 그대로 */ } else throw java.io.IOException("HTTP $code")
-                    }
+                    val code = responseCode
+                    log("줄${lane.id} 연결 @${pos / 1024}K → $code ${System.currentTimeMillis() - t0}ms")
+                    if (code != 206 && !(code == 200 && pos == 0L)) { disconnect(); throw java.io.IOException("HTTP $code") }   // 200 + 처음부터: Range 를 모르는 곳
                 }
             } catch (e: Exception) {
+                log("줄${lane.id} 연결 실패 @${pos / 1024}K: $e")
                 if (++fails > 5 || closed) break
                 if (fails == 2) try { syno.relogin() } catch (x: Exception) {}
                 Thread.sleep(1000L * fails); continue
             }
-            var stop = false
             try {
                 val inp = c.inputStream
                 try {
-                    while (!closed) {
-                        if (!main && gen != sideGen) { stop = true; break }
+                    while (!closed && !lane.stop) {
                         val n = inp.read(buf, 0, minOf(buf.size.toLong(), size - pos).toInt())
-                        if (n <= 0) break
+                        if (n <= 0) { done = true; break }
                         val ok = synchronized(lock) {
                             if (closed) false else {
                             raf.seek(pos); raf.write(buf, 0, n)
                             add(pos, pos + n)
                             lock.notifyAll(); true }
                         }
-                        if (!ok) { stop = true; break }
-                        pos += n
-                        if (main) mainPos = pos else sidePos = pos
+                        if (!ok) { done = true; break }
+                        pos += n; lane.pos = pos
                         fails = 0
-                        // 이미 받은 곳(곁 받기가 채운 곳)에 닿으면 다음 빈 곳으로 다시 연결
-                        if (pos >= size || synchronized(lock) { coveredEnd(pos) } >= 0) break
+                        if (pos >= size || synchronized(lock) { coveredEnd(pos) } >= 0) { done = true; break }   // 다른 줄이 받은 곳에 닿음
                     }
                 } finally { try { inp.close() } catch (e: Exception) {} }
             } catch (e: Exception) {
                 if (++fails > 5) break
                 Thread.sleep(500L * fails)
             } finally { c.disconnect() }
-            if (stop) break
-            if (!main && synchronized(lock) { coveredEnd(pos) } >= 0) break   // 곁 받기: 받은 곳과 이어짐 → 끝
         }
-        if (main) finishIfComplete()
+        log("줄${lane.id} 끝 @${pos / 1024}K")
+        synchronized(lock) { lanes.remove(lane); fill() }
+        finishIfComplete()
     }
 
     private fun finishIfComplete() {
@@ -161,14 +193,17 @@ class VideoStream(private val ctx: Context, private val ns: String, private val 
         active.remove(it.id, this)
     }
 
-    /** p 를 곧 받도록: 주 받기가 곧 닿을 곳이 아니면 그곳부터 곁 받기 */
+    /**
+     * (lock 안에서) 재생기가 p 를 기다림: p 를 찾는 곳으로 삼고, 어느 줄이 p 바로 앞(512KB 안)에서 받고 있으면 그 줄을 기다림.
+     * 아니면 p 부터 새 줄 — 받던 줄은 끊지 않고 URGENT 개까지 더 엶. 그것도 넘으면 재생기가 가장 오래 기다리지 않은 줄을 멈춤.
+     */
     private fun want(p: Long) {
-        val near = 4L * 1024 * 1024
-        if (p >= mainPos && p - mainPos < near) return
-        if (sidePos >= 0 && p >= sidePos && p - sidePos < near) return
-        val g = ++sideGen
-        sidePos = p
-        Thread({ fetch(p, g) }, "VideoStream-side").apply { isDaemon = true }.start()
+        focus = p
+        val now = System.currentTimeMillis()
+        lanes.firstOrNull { l -> !l.stop && p >= l.pos && p - l.pos < 512L * 1024 }?.let { l -> l.used = now; return }
+        if (lanes.size >= MAX_LANES + URGENT) lanes.minByOrNull { l -> l.used }?.let { l -> l.stop = true; lanes.remove(l); log("줄${l.id} 멈춤 (@${p / 1024}K 먼저)") }
+        startLane(p)
+        fill()
     }
 
     // ---------- 재생기에 내주기 ----------
@@ -187,6 +222,7 @@ class VideoStream(private val ctx: Context, private val ns: String, private val 
             var range: String? = null
             while (true) { val l = inp.readLine() ?: break; if (l.isEmpty()) break; if (l.startsWith("Range:", true)) range = l.substringAfter(':').trim() }
             val head = first.startsWith("HEAD")
+            log("재생기 요청 $range")
             var a = 0L; var b = size - 1
             val partial = range != null && range.startsWith("bytes=")
             if (partial) {
@@ -220,7 +256,7 @@ class VideoStream(private val ctx: Context, private val ns: String, private val 
                     val n = minOf(buf.size.toLong(), end - p, b + 1 - p).toInt()
                     rd.seek(p); rd.readFully(buf, 0, n)
                     out.write(buf, 0, n); p += n
-                    if (p - a > 0 && (p - a) % (1L shl 20) < n) out.flush()
+                    out.flush()   // 받는 대로 바로 넘김 (재생기가 다음에 찾을 곳을 빨리 알게)
                 }
                 out.flush()
             } finally { rd.close() }
