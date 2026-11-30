@@ -35,8 +35,8 @@ import java.util.concurrent.Executors
 
 /**
  * 사진 보기: 옆으로 넘기기, 두 손가락 확대, 두 번 눌러 확대. 먼저 큰 썸네일(1280)을 바로 보이고,
- * 확대하면 원본을 받아 바꿔 끼움. 동영상은 원본을 먼저 받아(진행 막대) 휴대폰에서 재생 — 소리·화면이 파일 앞뒤로
- * 떨어진 동영상은 NAS 에서 바로 재생하면 조각을 오가며 멈춤. 아주 큰 동영상(400MB 넘음)만 바로 재생.
+ * 확대하면 원본을 받아 바꿔 끼움. 동영상은 받으면서 바로 재생 (VideoStream: 휴대폰 안 중계기 — 재생기가 찾는 곳을
+ * 먼저 받아 주고 뒤에서 끝까지 받아 캐시에 둠). 받아 둔 것은 바로 재생. 아주 큰 동영상(1.5GB 넘음)은 NAS 에서 그대로.
  * 아래 단추: 정보 · 즐겨찾기 · 휴대폰에 저장 · 공유 · 지우기
  */
 class ViewerActivity : Activity() {
@@ -59,6 +59,7 @@ class ViewerActivity : Activity() {
     private val bg = Executors.newFixedThreadPool(3)
     private var index = 0
     @Volatile private var seq = 0
+    private var stream: VideoStream? = null
     private lateinit var stage: FrameLayout
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
@@ -104,7 +105,7 @@ class ViewerActivity : Activity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putInt("index", index) }
-    override fun onDestroy() { super.onDestroy(); bg.shutdownNow() }
+    override fun onDestroy() { super.onDestroy(); stream?.close(); stream = null; bg.shutdownNow() }
 
     private val cur get() = items[index]
 
@@ -127,6 +128,7 @@ class ViewerActivity : Activity() {
         sub.text = PhotoGrid.stamp(it.time) + "  ·  " + Fmt.size(it.size) + "  ·  ${index + 1}/${items.size}" + (if (it.local != null) "  ·  휴대폰에만 (백업 안 됨)" else "")
         heart.setImageDrawable(Glyph(if (it.fav) "heartOn" else "heart", Color.WHITE))
         stage.removeAllViews()
+        stream?.let { s -> bg.execute { s.close() } }; stream = null
         if (it.video) { playVideo(it); return }
         if (it.local != null) { showLocal(it, my); return }
         val zv = ZoomView(this, { d -> turn(d) }, { toggleBars() }, { loadOriginal(it, my) })
@@ -228,7 +230,14 @@ class ViewerActivity : Activity() {
             vv.setVideoURI(uri)
             vv.setOnPreparedListener { mp ->
                 spin.visibility = View.GONE
-                mp.setOnInfoListener { _, what, _ -> if (what == android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START) poster.visibility = View.GONE; false }
+                mp.setOnInfoListener { _, what, _ ->
+                    when (what) {
+                        android.media.MediaPlayer.MEDIA_INFO_VIDEO_RENDERING_START -> poster.visibility = View.GONE
+                        android.media.MediaPlayer.MEDIA_INFO_BUFFERING_START -> spin.visibility = View.VISIBLE   // 받기를 기다리는 중
+                        android.media.MediaPlayer.MEDIA_INFO_BUFFERING_END -> spin.visibility = View.GONE
+                    }
+                    false
+                }
                 vv.start()
             }
             vv.setOnErrorListener { _, _, _ -> spin.visibility = View.GONE; Toast.makeText(this, "이 동영상은 재생하지 못했습니다 — 공유로 다른 앱에서 열어 보세요", Toast.LENGTH_LONG).show(); true }
@@ -236,27 +245,30 @@ class ViewerActivity : Activity() {
         when {
             it.local != null -> start(Uri.parse(it.local))
             Thumbs.origReady(this, it) != null -> start(Uri.fromFile(Thumbs.origReady(this, it)))
-            it.size > 400L * 1024 * 1024 -> bg.execute {   // 아주 큰 것은 받지 않고 바로
+            it.size > 1536L * 1024 * 1024 -> bg.execute {   // 아주 큰 것은 캐시에 두지 않고 NAS 에서 그대로
                 val url = try { Syno(this).originalUrl(ns, it) } catch (e: Exception) { null }
                 runOnUiThread { if (my != seq) return@runOnUiThread; if (url == null) { spin.visibility = View.GONE; Toast.makeText(this, "동영상을 열지 못했습니다", Toast.LENGTH_SHORT).show() } else start(Uri.parse(url)) }
             }
-            else -> {
-                spin.visibility = View.GONE; box.visibility = View.VISIBLE
-                note.text = "동영상 받는 중 · ${Fmt.size(it.size)}"
-                val t0 = System.currentTimeMillis()
-                bg.execute {
-                    val f = try {
-                        Thumbs.fetchOriginal(this, ns, it, progress = { n ->
-                            runOnUiThread {
-                                if (my != seq) return@runOnUiThread
-                                bar.progress = if (it.size > 0) (n * 1000 / it.size).toInt() else 0
-                                val sec = (System.currentTimeMillis() - t0) / 1000.0
-                                val speed = if (sec > 0.5) "  ·  ${Fmt.size((n / sec).toLong())}/s" else ""
-                                note.text = "동영상 받는 중  ${Fmt.size(n)} / ${Fmt.size(it.size)}$speed"
-                            }
-                        }, canceled = { my != seq || isDestroyed })
-                    } catch (e: Exception) { runOnUiThread { if (my == seq) { note.text = "받지 못했습니다 (${e.message ?: "연결 끊김"}) — 다시 열면 이어 받습니다"; bar.visibility = View.GONE } }; null }
-                    if (f != null) runOnUiThread { if (my == seq) start(Uri.fromFile(f)) }
+            else -> bg.execute {   // 받으면서 재생
+                val st = VideoStream(this, ns, it)
+                val url = try { st.start() } catch (e: Exception) { null }
+                runOnUiThread {
+                    if (my != seq || isDestroyed) { bg.execute { st.close() }; return@runOnUiThread }
+                    if (url == null) { spin.visibility = View.GONE; Toast.makeText(this, "동영상을 열지 못했습니다", Toast.LENGTH_SHORT).show(); return@runOnUiThread }
+                    stream = st
+                    start(Uri.parse(url))
+                    // 받은 양 (재생 막대 위 작은 글씨) — 다 받으면 사라짐
+                    note.textSize = 11f; box.setPadding(ui.dp(16), 0, ui.dp(16), 0)
+                    (box.layoutParams as FrameLayout.LayoutParams).apply { gravity = Gravity.TOP or Gravity.END; topMargin = ui.dp(64) }
+                    bar.visibility = View.GONE
+                    val tick = object : Runnable { override fun run() {
+                        if (my != seq || stream !== st) return
+                        if (st.got >= it.size) { box.visibility = View.GONE; return }
+                        box.visibility = View.VISIBLE
+                        note.text = "받는 중 ${Fmt.size(st.got)} / ${Fmt.size(it.size)}"
+                        note.postDelayed(this, 500)
+                    } }
+                    tick.run()
                 }
             }
         }

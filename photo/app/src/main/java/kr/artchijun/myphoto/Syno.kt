@@ -119,7 +119,7 @@ class Syno(ctx: Context) {
     }
 
     /** 세션이 끝났을 때: 저장한 비밀번호로 다시 (2단계 인증은 기기 열쇠로 건너뜀) */
-    private fun relogin(): Boolean = synchronized(loginLock) {
+    fun relogin(): Boolean = synchronized(loginLock) {
         val pw = pf.password
         if (pf.account.isEmpty() || pw.isEmpty()) return false
         return try { login(pf.account, pw); true } catch (e: SynoError) { false }

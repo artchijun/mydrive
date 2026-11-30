@@ -141,18 +141,25 @@ object Thumbs {
     fun origFile(ctx: Context, it: Item): File = File(File(ctx.cacheDir, "orig").apply { mkdirs() }, "${it.id}_${it.name}")
     fun origReady(ctx: Context, it: Item): File? = origFile(ctx, it).takeIf { f -> it.size > 0 && f.length() == it.size }
 
+    /** 원본 캐시가 1GB 를 넘지 않게 오래 안 본 것부터 지움 (it 이 들어갈 자리) */
+    fun makeRoom(ctx: Context, it: Item) {
+        val f = origFile(ctx, it)
+        f.parentFile!!.listFiles()?.filter { x -> x != f && x.path != f.path + ".part" }?.sortedBy { x -> x.lastModified() }?.let { all ->
+            var sum = all.sumOf { x -> x.length() } + it.size
+            for (x in all) { if (sum < ORIG_MAX) break; sum -= x.length(); x.delete() }
+        }
+    }
+
     /**
      * 일하는 스레드에서: 원본을 앱 캐시에 받음. 받다 멈춘 것(.part)은 이어서 받음.
      * progress(받은 바이트), canceled() 가 참이면 멈추고 null (받은 데까지는 남겨 둠)
      */
     fun fetchOriginal(ctx: Context, ns: String, it: Item, progress: (Long) -> Unit = {}, canceled: () -> Boolean = { false }): File? {
         val f = origFile(ctx, it)
+        // 뷰어가 받으면서 재생하는 중이면 그것이 끝나기를 기다림 (같은 .part 를 둘이 쓰지 않게)
+        VideoStream.active[it.id]?.let { s -> while (!s.isDone) { if (canceled()) return null; progress(s.got); Thread.sleep(300) } }
         if (it.size > 0 && f.length() == it.size) { f.setLastModified(System.currentTimeMillis()); return f }
-        val dir = f.parentFile!!
-        dir.listFiles()?.filter { x -> x != f && !x.name.endsWith(".part") }?.sortedBy { x -> x.lastModified() }?.let { all ->
-            var sum = all.sumOf { x -> x.length() } + it.size
-            for (x in all) { if (sum < ORIG_MAX) break; sum -= x.length(); x.delete() }
-        }
+        makeRoom(ctx, it)
         val tmp = File(f.path + ".part")
         val syno = Syno(ctx)
         var have = tmp.length()
