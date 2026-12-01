@@ -24,4 +24,4 @@ services:
       - /volume1:/nas
     ports:
       - "8642:8642"
-    restart: unless-stopped
+    restart: always   # DSM 업데이트로 Container Manager 가 멈췄다 켜져도 다시 켜지게 (unless-stopped 는 그때 꺼진 채로 남음)
