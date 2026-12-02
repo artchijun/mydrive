@@ -1,7 +1,9 @@
-<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+<vector xmlns:android="http://schemas.android.com/apk/res/android" xmlns:aapt="http://schemas.android.com/aapt" android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
+    <!-- My 시리즈 공통 배경: 대각선 그러데이션 + 오른쪽 아래 밝은 물결 -->
     <path android:pathData="M0,0h108v108h-108z">
-        <aapt:attr xmlns:aapt="http://schemas.android.com/aapt" name="android:fillColor">
-            <gradient android:type="linear" android:startX="0" android:startY="0" android:endX="108" android:endY="108" android:startColor="#FF9A5C" android:endColor="#E8457A"/>
-        </aapt:attr>
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="18" android:startY="18" android:endX="90" android:endY="90" android:startColor="#FFED5A86" android:endColor="#FFA03656"/></aapt:attr>
+    </path>
+    <path android:pathData="M32.09,90.00 C43.04,76.70 61.83,66.52 90.00,61.83 L108,60.23 L108,108 L24.09,108 Z">
+        <aapt:attr name="android:fillColor"><gradient android:type="linear" android:startX="39.60" android:startY="90" android:endX="90" android:endY="61.20" android:startColor="#FFE04B78" android:endColor="#FFF0769A"/></aapt:attr>
     </path>
 </vector>
