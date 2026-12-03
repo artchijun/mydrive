@@ -1097,12 +1097,13 @@ static int WebState(const Conn& c, std::wstring& st, Color& sc, int& up) {   // 
 }
 static void DrawWebTab(Rect r) {
     // 머리: 설명 + [추가]
-    Rect hd{r.l, r.t, r.r, r.t + 58};
+    Rect hd{r.l, r.t, r.r, r.t + 66};
     Card(hd);
     g_cv.Icon(0xEDA2, {hd.l + 14, hd.t + 10, hd.l + 34, hd.t + 30}, col::Purple(), 15);
     g_cv.Text(L"웹드라이브", {hd.l + 42, hd.t + 9, hd.r - 110, hd.t + 28}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
-    g_cv.Text(L"PC에 파일을 두지 않고 NAS 폴더를 드라이브로 붙입니다. 끊어도 NAS의 파일은 그대로입니다.", {hd.l + 42, hd.t + 28, hd.r - 110, hd.b - 6}, col::Muted(), {10.5f});
-    Btn(H_WEBADD, {hd.r - 96, hd.t + 16, hd.r - 12, hd.t + 42}, L"추가", 0xE710, L"설정을 열어 웹드라이브를 새로 등록합니다 (NAS 폴더 · 드라이브 문자)", 0, 11.5f);
+    g_cv.Text(L"PC에 파일을 두지 않고 NAS 폴더를 드라이브로 붙입니다", {hd.l + 42, hd.t + 28, hd.r - 110, hd.t + 44}, col::Muted(), {10.5f});
+    g_cv.Text(L"끊어도 NAS의 파일은 그대로입니다", {hd.l + 42, hd.t + 44, hd.r - 110, hd.t + 60}, col::Muted(), {10.5f});
+    Btn(H_WEBADD, {hd.r - 96, hd.t + 20, hd.r - 12, hd.t + 46}, L"추가", 0xE710, L"설정을 열어 웹드라이브를 새로 등록합니다 (NAS 폴더 · 드라이브 문자)", 0, 11.5f);
     float y = hd.b + 10;
     if (!WinFspInstalled()) {
         Rect wr{r.l, y, r.r, y + 40};
