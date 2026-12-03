@@ -461,7 +461,7 @@ static void WatchAlerts(const Overall& o) {
 
 // ---------- 트레이 창 ----------
 enum Hit {
-    H_NONE = 0, H_SET = 1, H_HELP, H_PIN, H_CLOSE, H_TAB0, H_TAB1, H_TAB2, H_SYNCNOW, H_P30, H_P60, H_P180, H_RESUME,
+    H_NONE = 0, H_SET = 1, H_HELP, H_PIN, H_CLOSE, H_TAB0, H_TAB1, H_TAB2, H_TAB3, H_SYNCNOW, H_P30, H_P60, H_P180, H_RESUME,
     H_NOWOPEN, H_NOWCOPY, H_CONFIRMDEL, H_SUMREF, H_LOGOPEN, H_LEGEND, H_RESTOREDEL, H_RESCAN, H_HELDLIST,
     H_HELDDIR = 90,        // + 0..2 (대량 삭제가 일어난 폴더)
     H_CONNPAUSE = 7800,    // + 연결 번호 (이 작업만 멈춤/다시 시작)
@@ -478,6 +478,9 @@ enum Hit {
     H_LOGROW = 6000,       // + 줄 번호 (기록)
     H_XFER = 7000,         // + 줄 번호 (지금 처리 중)
     H_XCANCEL = 7500,      // + 줄 번호 (지금 처리 중인 파일 취소)
+    H_WEBTOG = 8100,       // + 웹드라이브 번호 ([연결] / [연결 끊기])
+    H_WEBOPEN = 8200,      // + 웹드라이브 번호 (탐색기로 열기)
+    H_WEBADD = 8300,       // 웹드라이브 추가 (설정)
 };
 static HWND g_popTip;
 static ui::Canvas g_cv;
@@ -1081,6 +1084,89 @@ static void DrawSumTab(Rect r) {
     g_cv.PopClip();
 }
 
+// ---------- 웹드라이브 탭: 등록된 웹드라이브를 붙이고 떼기 ----------
+static int WebState(const Conn& c, std::wstring& st, Color& sc, int& up) {   // 0 끊김 · 1 붙이는 중 · 2 붙어 있음 · 3 NAS 연결 안 됨
+    up = 0;
+    for (auto& w : g_webdrives) if (w->cfg().name == c.name) {
+        if (!w->Mounted()) { st = w->Online() ? L"붙이는 중" : L"NAS 연결 안 됨"; sc = w->Online() ? col::Blue() : col::Red(); return w->Online() ? 1 : 3; }
+        if (!w->Online()) { st = L"붙어 있음 · NAS 연결 안 됨"; sc = col::Red(); return 3; }
+        up = w->Uploading();
+        st = up ? Fmt(L"올리는 중 %d개", up) : L"붙어 있음"; sc = up ? col::Blue() : col::Green(); return 2;
+    }
+    st = L"끊김"; sc = col::Muted(); return 0;
+}
+static void DrawWebTab(Rect r) {
+    // 머리: 설명 + [추가]
+    Rect hd{r.l, r.t, r.r, r.t + 58};
+    Card(hd);
+    g_cv.Icon(0xEDA2, {hd.l + 14, hd.t + 10, hd.l + 34, hd.t + 30}, col::Purple(), 15);
+    g_cv.Text(L"웹드라이브", {hd.l + 42, hd.t + 9, hd.r - 110, hd.t + 28}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+    g_cv.Text(L"PC에 파일을 두지 않고 NAS 폴더를 드라이브로 붙입니다. 끊어도 NAS의 파일은 그대로입니다.", {hd.l + 42, hd.t + 28, hd.r - 110, hd.b - 6}, col::Muted(), {10.5f});
+    Btn(H_WEBADD, {hd.r - 96, hd.t + 16, hd.r - 12, hd.t + 42}, L"추가", 0xE710, L"설정을 열어 웹드라이브를 새로 등록합니다 (NAS 폴더 · 드라이브 문자)", 0, 11.5f);
+    float y = hd.b + 10;
+    if (!WinFspInstalled()) {
+        Rect wr{r.l, y, r.r, y + 40};
+        g_cv.Fill(wr, Hex(0x33F5B448), 9);
+        g_cv.Icon(0xE7BA, {wr.l + 12, wr.t, wr.l + 30, wr.b}, col::Orange(), 13);
+        g_cv.Text(L"WinFsp가 깔려 있지 않아 웹드라이브를 붙일 수 없습니다. 설정 → 웹드라이브 작업에서 설치하세요.", {wr.l + 36, wr.t + 4, wr.r - 10, wr.b - 4}, col::Text(), {11});
+        y = wr.b + 10;
+    }
+    int n = 0;
+    for (int i = 0; i < (int)g_cfg.conns.size(); i++) {
+        const Conn& c = g_cfg.conns[i];
+        if (!c.web) continue;
+        n++;
+        std::wstring st; Color sc; int up = 0;
+        int s = WebState(c, st, sc, up);
+        Rect cd{r.l, y, r.r, y + 66};
+        Card(cd);
+        g_cv.Dot(cd.l + 16, cd.t + 20, 4, sc);
+        std::wstring nm = c.label.empty() ? W(c.name) : c.label;
+        float nw = std::min(g_cv.TextWidth(nm, {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD}) + 2, cd.w() - 230);
+        g_cv.Text(nm, {cd.l + 30, cd.t + 10, cd.l + 30 + nw, cd.t + 30}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+        std::wstring where = WebMount(c);
+        std::wstring chip = where.size() <= 3 ? where + L" 드라이브" : L"폴더";
+        float cw = g_cv.TextWidth(chip, {10.5f}) + 14;
+        Rect cr{cd.l + 36 + nw, cd.t + 12, cd.l + 36 + nw + cw, cd.t + 28};
+        g_cv.Fill(cr, Hex(0x33C08BFF), 8);
+        g_cv.Text(chip, cr, col::Purple(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
+        g_cv.Text(L"NAS '" + W(c.name) + L"'  ↔  " + where, {cd.l + 30, cd.t + 34, cd.r - 200, cd.t + 54}, col::Muted(), {11});
+        g_cv.Text(st, {cd.r - 196, cd.t + 34, cd.r - 12, cd.t + 54}, sc, {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
+        // 오른쪽 위: [열기] [연결 끊기 / 연결]
+        bool on = s != 0;
+        Rect tb{cd.r - 104, cd.t + 9, cd.r - 12, cd.t + 33};
+        Btn(H_WEBTOG + i, tb, on ? L"연결 끊기" : L"연결", on ? 0xE8CD : 0xE8CE,
+            on ? (up ? L"드라이브를 뗍니다. 지금 올리는 파일은 다 올린 뒤에 뗍니다. NAS의 파일은 그대로입니다." : L"드라이브를 뗍니다. 고치던 파일은 NAS에 올린 뒤 뗍니다. NAS의 파일은 그대로입니다.")
+               : L"드라이브를 다시 붙입니다 (NAS 목록을 받아 1~2초 뒤 탐색기에 보임)", on ? 0 : 2, 11.5f);
+        if (s == 2) Btn(H_WEBOPEN + i, {cd.r - 172, cd.t + 9, cd.r - 110, cd.t + 33}, L"열기", 0xE838, L"탐색기에서 " + where + L" 열기", 0, 11.5f);
+        y = cd.b + 8;
+    }
+    if (!n) {
+        Rect er{r.l, y + 20, r.r, y + 80};
+        g_cv.Text(L"등록된 웹드라이브가 없습니다", {er.l, er.t, er.r, er.t + 22}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
+        g_cv.Text(L"[추가]를 눌러 설정에서 작업을 만들고, 받는 방식을 '웹드라이브처럼 사용'으로 고르세요", {er.l, er.t + 24, er.r, er.t + 44}, col::Muted(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
+    }
+}
+// 웹드라이브 하나 붙이기·떼기 (설정 창의 [연결] / [연결 끊기]와 같음 — 바로 저장)
+static void WebToggle(int i) {
+    if (i < 0 || i >= (int)g_cfg.conns.size() || !g_cfg.conns[i].web) return;
+    Conn& c = g_cfg.conns[i];
+    auto it = std::find_if(g_webdrives.begin(), g_webdrives.end(), [&](auto& w) { return w->cfg().name == c.name; });
+    if (it != g_webdrives.end()) {
+        SetCursor(LoadCursorW(nullptr, IDC_WAIT));
+        (*it)->Stop();   // 고치던 파일은 올리고 떼어 냄
+        g_webdrives.erase(it);
+        c.off = true;
+        AddAlert(A_SETTINGS, L"웹드라이브 '" + W(c.name) + L"' 연결 끊음", WebMount(c));
+    } else {
+        if (!WinFspInstalled()) { MessageBoxW(g_pop, L"WinFsp가 깔려 있지 않아 붙일 수 없습니다.\n설정 → 웹드라이브 작업에서 WinFsp를 설치하세요.", L"Mydrive", MB_ICONINFORMATION | MB_TOPMOST); return; }
+        c.off = false;
+        StartWebDrive(c);
+        AddAlert(A_SETTINGS, L"웹드라이브 '" + W(c.name) + L"' 연결", WebMount(c));
+    }
+    SaveCfg();
+}
+
 // ---------- 기록 탭 ----------
 static void DrawLogTab(Rect r) {
     float y = r.t, x = r.l;
@@ -1179,15 +1265,16 @@ static void Render() {
     // 탭
     Rect tb{c.l, c.t + 50, c.r, c.t + 50 + 36};
     g_cv.Fill(tb, col::White(0.078f), 10);
-    const wchar_t* tn[] = {L"현황", L"요약", L"기록"}; wchar_t tg[] = {0xE9D9, 0xE9D2, 0xE81C};
-    float tw = (tb.w() - 6) / 3;
-    for (int i = 0; i < 3; i++) {
+    const wchar_t* tn[] = {L"현황", L"요약", L"기록", L"웹드라이브"}; wchar_t tg[] = {0xE9D9, 0xE9D2, 0xE81C, 0xEDA2};
+    float tw = (tb.w() - 6) / 4;
+    for (int i = 0; i < 4; i++) {
         Rect t{tb.l + 3 + i * tw, tb.t + 3, tb.l + 3 + (i + 1) * tw, tb.b - 3};
         bool sel = g_tab == i, hot = g_cv.hover == H_TAB0 + i;
         if (sel) g_cv.Fill(t, Hex(0x2E5B9BFF), 7); else if (hot) g_cv.Fill(t, col::White(0.07f), 7);
         Color fg = sel ? col::Text() : col::Muted();
         std::wstring lbl = tn[i];
         if (i == 2) { int n = 0; for (auto& a : g_alerts) if (TsOf(a.time) > NowTs() - 3600 && AlertGroup(a.kind) == 1) n++; if (n) lbl += Fmt(L" %d", n); }
+        if (i == 3) { int on = 0; for (auto& w : g_webdrives) if (w->Mounted()) on++; if (on) lbl += Fmt(L" %d", on); }   // 붙어 있는 수
         float lw = g_cv.TextWidth(lbl, {12.5f}) + 19;
         float x = t.l + (t.w() - lw) / 2;
         g_cv.Icon(tg[i], {x, t.t, x + 13, t.b}, fg, 12);
@@ -1195,8 +1282,8 @@ static void Render() {
         g_cv.AddHit(t, H_TAB0 + i);
     }
     Rect body{c.l, tb.b + 12, c.r, c.b - 22};
-    if (g_tab == 0) DrawNowTab(body, o); else if (g_tab == 1) DrawSumTab(body); else DrawLogTab(body);
-    std::wstring foot = g_tab == 0 ? L"↑ PC → NAS    ↓ NAS → PC" : g_tab == 1 ? L"Mydrive 활동 기록(activity.log)으로 계산" : L"Mydrive 가 알린 것 · 한 일";
+    if (g_tab == 0) DrawNowTab(body, o); else if (g_tab == 1) DrawSumTab(body); else if (g_tab == 2) DrawLogTab(body); else DrawWebTab(body);
+    std::wstring foot = g_tab == 0 ? L"↑ PC → NAS    ↓ NAS → PC" : g_tab == 1 ? L"Mydrive 활동 기록(activity.log)으로 계산" : g_tab == 2 ? L"Mydrive 가 알린 것 · 한 일" : L"연결·끊기는 바로 저장되어 다음에 켤 때도 그대로";
     g_cv.Text(foot, {c.l, c.b - 18, c.r, c.b}, col::Muted(), {10.5f});
     if (g_legend) DrawLegend({c.l + 4, tb.t, c.r - 4, std::min(c.b - 24, tb.t + 418)});
     g_cv.End();
@@ -1297,7 +1384,14 @@ static void OnClick(int id) {
     else if (id == H_HELP) g_legend = !g_legend;
     else if (id == H_LEGEND) g_legend = false;
     else if (id == H_SET) { g_pinned = true; OpenSettings(); }
-    else if (id >= H_TAB0 && id <= H_TAB2) { g_tab = id - H_TAB0; g_legend = false; }
+    else if (id >= H_TAB0 && id <= H_TAB3) { g_tab = id - H_TAB0; g_legend = false; }
+    else if (id == H_WEBADD) { g_pinned = true; OpenSettings(); }
+    else if (id >= H_WEBTOG && id < H_WEBTOG + 100) WebToggle(id - H_WEBTOG);
+    else if (id >= H_WEBOPEN && id < H_WEBOPEN + 100 && id - H_WEBOPEN < (int)g_cfg.conns.size()) {
+        std::wstring m = WebMount(g_cfg.conns[id - H_WEBOPEN]);
+        if (m.size() == 2 && m[1] == L':') m += L"\\";
+        ShellExecuteW(nullptr, L"open", m.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }
     else if (id == H_SYNCNOW || id == H_RESUME) SyncNow();
     else if (id == H_RESCAN) RescanNow();
     else if (id == H_P30) PauseAll(30); else if (id == H_P60) PauseAll(60); else if (id == H_P180) PauseAll(180);
@@ -1468,7 +1562,7 @@ static void Popup_Create() {
 }
 
 // ---------- 트레이 메뉴 (SynoWatch 와 같은 구성) ----------
-enum { IDM_OPEN = 300, IDM_COPYNOW, IDM_COPYSTUCK, IDM_SUM, IDM_LOG, IDM_P30, IDM_P60, IDM_P180, IDM_SYNC, IDM_SETTINGS, IDM_UPDATE, IDM_EXIT, IDM_RESCAN };
+enum { IDM_OPEN = 300, IDM_COPYNOW, IDM_COPYSTUCK, IDM_SUM, IDM_LOG, IDM_P30, IDM_P60, IDM_P180, IDM_SYNC, IDM_SETTINGS, IDM_UPDATE, IDM_EXIT, IDM_RESCAN, IDM_WEB };
 static std::wstring UpdateMenuLabel();   // update.inc: 새 판이 있으면 메뉴 글자, 없으면 빈 값
 static void UpdateInstallNow();
 static void TrayMenu() {
@@ -1484,6 +1578,7 @@ static void TrayMenu() {
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(m, MF_STRING, IDM_SUM, L"요약 보기");
     AppendMenuW(m, MF_STRING, IDM_LOG, L"기록 보기");
+    AppendMenuW(m, MF_STRING, IDM_WEB, L"웹드라이브 연결·끊기");
     AppendMenuW(m, MF_STRING | (g_lastFile.empty() ? MF_GRAYED : 0), IDM_COPYNOW, L"지금 위치 경로 복사");
     AppendMenuW(m, MF_STRING, IDM_COPYSTUCK, L"막힌 경로 복사");
     AppendMenuW(m, MF_SEPARATOR, 0, nullptr);
@@ -1510,6 +1605,7 @@ static void TrayCommand(int id) {
     }
     case IDM_SUM: Popup_Show(1); break;
     case IDM_LOG: Popup_Show(2); break;
+    case IDM_WEB: Popup_Show(3); break;
     case IDM_P30: PauseAll(30); break;
     case IDM_P60: PauseAll(60); break;
     case IDM_P180: PauseAll(180); break;
