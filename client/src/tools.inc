@@ -170,6 +170,21 @@ static std::wstring NsText(int64_t ns) {
     SYSTEMTIME st; FileTimeToSystemTime(&lt, &st);
     return Fmt(L"%04d-%02d-%02d %02d:%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
 }
+// 지금부터 얼마 전인지: 방금 / N분 전 / N시간 전 / N일 전 / N개월 전 / N년 전
+static std::wstring AgoText(int64_t ns) {
+    if (ns <= 0) return L"";
+    FILETIME now; GetSystemTimeAsFileTime(&now);
+    FILETIME ft = NsToFt(ns);
+    int64_t d = ((((int64_t)now.dwHighDateTime << 32) | now.dwLowDateTime) - (((int64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime)) / 10000000;   // 초
+    if (d < 60) return L"방금";
+    if (d < 3600) return Fmt(L"%d분 전", (int)(d / 60));
+    if (d < 86400) return Fmt(L"%d시간 전", (int)(d / 3600));
+    if (d < 86400 * 30) return Fmt(L"%d일 전", (int)(d / 86400));
+    if (d < 86400 * 365) return Fmt(L"%d개월 전", (int)(d / (86400 * 30)));
+    return Fmt(L"%d년 전", (int)(d / (86400 * 365)));
+}
+// 날짜 · 얼마 전 (예: 2026-12-07 17:48 · 4시간 전)
+static std::wstring WhenText(int64_t ns) { return ns <= 0 ? L"" : NsText(ns) + L" · " + AgoText(ns); }
 static std::wstring SizeW(int64_t b) {
     const wchar_t* u[] = {L"B", L"KB", L"MB", L"GB", L"TB"}; double v = (double)b; int i = 0;
     while (v >= 1024 && i < 4) { v /= 1024; i++; }
@@ -442,10 +457,10 @@ static void ToolFill(const std::string& body) {
     }
     for (int i = 0; i < (int)T.items.size(); i++) {
         auto& it = T.items[i];
-        std::wstring c0 = T.deleted ? W(it.p.substr(T.rel.empty() ? 0 : T.rel.size() + 1)) : NsText(it.replaced) + L" 전의 판";
+        std::wstring c0 = T.deleted ? W(it.p.substr(T.rel.empty() ? 0 : T.rel.size() + 1)) : WhenText(it.replaced);
         LVITEMW li{}; li.mask = LVIF_TEXT; li.iItem = i; li.pszText = (LPWSTR)c0.c_str();
         ListView_InsertItem(T.list, &li);
-        std::wstring c1 = T.deleted ? NsText(it.replaced) : SizeW(it.s), c2 = T.deleted ? SizeW(it.s) : NsText(it.m);
+        std::wstring c1 = T.deleted ? WhenText(it.replaced) : SizeW(it.s), c2 = T.deleted ? SizeW(it.s) : WhenText(it.m);
         ListView_SetItemText(T.list, i, 1, (LPWSTR)c1.c_str());
         ListView_SetItemText(T.list, i, 2, (LPWSTR)c2.c_str());
         if (T.deleted) { std::wstring c3 = Fmt(L"%d개", it.n); ListView_SetItemText(T.list, i, 3, (LPWSTR)c3.c_str()); }
@@ -595,8 +610,8 @@ static LRESULT CALLBACK ToolProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         MoveWindow(l2, S(16), S(40), S(600), S(18), TRUE);
         T.list = Ctl(h, WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | WS_TABSTOP | (T.deleted ? 0 : LVS_SINGLESEL), IDT_LIST, WS_EX_CLIENTEDGE);
         ListView_SetExtendedListViewStyle(T.list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
-        if (T.deleted) { AddCol(T.list, 0, L"파일", 290); AddCol(T.list, 1, L"지운 시각", 140); AddCol(T.list, 2, L"크기", 80); AddCol(T.list, 3, L"남은 판", 70); }
-        else { AddCol(T.list, 0, L"판 (이 시각에 바뀌기 전)", 260); AddCol(T.list, 1, L"크기", 90); AddCol(T.list, 2, L"고친 시각", 160); }
+        if (T.deleted) { AddCol(T.list, 0, L"파일", 240); AddCol(T.list, 1, L"지운 시각", 200); AddCol(T.list, 2, L"크기", 75); AddCol(T.list, 3, L"남은 판", 65); }
+        else { AddCol(T.list, 0, L"덮어쓴 시각 (이 판이 밀려난 때)", 245); AddCol(T.list, 1, L"크기", 80); AddCol(T.list, 2, L"저장한 시각 (이 판이 생긴 때)", 245); }
         MoveWindow(T.list, S(16), S(66), S(600), S(330), TRUE);
         T.info = Ctl(h, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDT_INFO);
         SendMessageW(T.info, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
