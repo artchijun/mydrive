@@ -457,10 +457,10 @@ static void ToolFill(const std::string& body) {
     }
     for (int i = 0; i < (int)T.items.size(); i++) {
         auto& it = T.items[i];
-        std::wstring c0 = T.deleted ? W(it.p.substr(T.rel.empty() ? 0 : T.rel.size() + 1)) : WhenText(it.replaced);
+        std::wstring c0 = T.deleted ? W(it.p.substr(T.rel.empty() ? 0 : T.rel.size() + 1)) : WhenText(it.m);   // 이전 버전: 저장한 시각이 먼저
         LVITEMW li{}; li.mask = LVIF_TEXT; li.iItem = i; li.pszText = (LPWSTR)c0.c_str();
         ListView_InsertItem(T.list, &li);
-        std::wstring c1 = T.deleted ? WhenText(it.replaced) : SizeW(it.s), c2 = T.deleted ? SizeW(it.s) : WhenText(it.m);
+        std::wstring c1 = T.deleted ? WhenText(it.replaced) : SizeW(it.s), c2 = T.deleted ? SizeW(it.s) : WhenText(it.replaced);
         ListView_SetItemText(T.list, i, 1, (LPWSTR)c1.c_str());
         ListView_SetItemText(T.list, i, 2, (LPWSTR)c2.c_str());
         if (T.deleted) { std::wstring c3 = Fmt(L"%d개", it.n); ListView_SetItemText(T.list, i, 3, (LPWSTR)c3.c_str()); }
@@ -611,7 +611,7 @@ static LRESULT CALLBACK ToolProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         T.list = Ctl(h, WC_LISTVIEWW, L"", LVS_REPORT | LVS_SHOWSELALWAYS | WS_TABSTOP | (T.deleted ? 0 : LVS_SINGLESEL), IDT_LIST, WS_EX_CLIENTEDGE);
         ListView_SetExtendedListViewStyle(T.list, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER);
         if (T.deleted) { AddCol(T.list, 0, L"파일", 240); AddCol(T.list, 1, L"지운 시각", 200); AddCol(T.list, 2, L"크기", 75); AddCol(T.list, 3, L"남은 판", 65); }
-        else { AddCol(T.list, 0, L"덮어쓴 시각 (이 판이 밀려난 때)", 245); AddCol(T.list, 1, L"크기", 80); AddCol(T.list, 2, L"저장한 시각 (이 판이 생긴 때)", 245); }
+        else { AddCol(T.list, 0, L"저장한 시각 (이 판이 생긴 때)", 245); AddCol(T.list, 1, L"크기", 80); AddCol(T.list, 2, L"덮어쓴 시각 (이 판이 밀려난 때)", 245); }
         MoveWindow(T.list, S(16), S(66), S(600), S(330), TRUE);
         T.info = Ctl(h, L"STATIC", L"", SS_LEFT | SS_NOPREFIX, IDT_INFO);
         SendMessageW(T.info, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
