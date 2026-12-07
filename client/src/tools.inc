@@ -462,14 +462,69 @@ static std::vector<int> ToolSel() {
     for (int i = -1; (i = ListView_GetNextItem(T.list, i, LVNI_SELECTED)) >= 0;) v.push_back(i);
     return v;
 }
-// 한 판을 받아 파일로 (숨김 속성 없이)
-static bool ToolDownload(const ToolItem& it, const std::wstring& out, std::string& err) {
-    Http http(ActiveServer(), g_cfg.token);
-    Resp r = http.Download("/v1/version", {{"root", g_cfg.conns[T.conn].name}, {"path", it.p}, {"id", it.id}}, out);
-    if (!r.ok()) { err = r.error.empty() ? std::to_string(r.status) : r.error; return false; }
-    SetFileAttributesW(out.c_str(), FILE_ATTRIBUTE_NORMAL);
-    if (it.m) { HANDLE f = CreateFileW(out.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr); if (f != INVALID_HANDLE_VALUE) { FILETIME ft = NsToFt(it.m); SetFileTime(f, nullptr, nullptr, &ft); CloseHandle(f); } }
-    return true;
+// ---------- 한 판 받기: 진행 표시 · 취소 · 이미 받은 사본 다시 쓰기 ----------
+static struct {
+    std::shared_ptr<Http> http;                      // 받는 중일 때만 (취소에 씀)
+    std::shared_ptr<std::atomic<int64_t>> got;
+    int64_t total = 0; DWORD t0 = 0; bool open = false;
+} TD;
+static void ToolBusyText() {
+    if (!TD.http) return;
+    int64_t n = *TD.got; double sec = (GetTickCount() - TD.t0) / 1000.0;
+    std::wstring t = (TD.open ? L"그 판을 받는 중 " : L"저장하는 중 ") + SizeW(n) + L" / " + SizeW(TD.total);
+    if (TD.total > 0) t += Fmt(L" (%d%%)", (int)(n * 100 / TD.total));
+    if (sec > 1 && n > 0) {
+        double bps = n / sec; t += L" · " + SizeW((int64_t)bps) + L"/초";
+        if (TD.total > n) { int left = (int)((TD.total - n) / bps); t += left >= 60 ? Fmt(L" · 약 %d분 남음", left / 60 + 1) : Fmt(L" · 약 %d초 남음", left + 1); }
+    }
+    t += L"\n멈추려면 [받기 취소]를 누르세요.";
+    SetWindowTextW(T.info, t.c_str());
+}
+static void ToolSetBusy(bool on) {
+    T.busy = on;
+    SetDlgItemTextW(T.win, IDT_CLOSE, on && TD.http ? L"받기 취소" : L"닫기");
+    EnableWindow(GetDlgItem(T.win, IDT_OPEN), !on);
+    EnableWindow(GetDlgItem(T.win, IDT_SAVE), !on);
+    EnableWindow(GetDlgItem(T.win, IDT_RESTORE), !on);
+    if (on && TD.http) SetTimer(T.win, 1, 500, nullptr); else KillTimer(T.win, 1);
+}
+static bool SameSize(const std::wstring& f, int64_t s) {
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (s <= 0 || !GetFileAttributesExW(f.c_str(), GetFileExInfoStandard, &a)) return false;
+    return (((int64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow) == s;
+}
+// 한 판을 받아 파일로 (먼저 .받는중 이름으로 받고, 다 받으면 제 이름으로 · 숨김 속성 없이)
+// open: 다 받은 뒤 그 파일을 엽니다 (여는 일은 완료를 알린 뒤 따로 — 프로그램이 늦게 떠도 창이 멈추지 않게)
+static void ToolFetch(const ToolItem& it, const std::wstring& out, bool open) {
+    if (open && SameSize(out, it.s)) {                    // 아까 받은 사본이 그대로 있으면 다시 받지 않음
+        SetWindowTextW(T.info, (L"아까 받은 사본을 엽니다: " + out).c_str());
+        std::thread([out] { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); ShellExecuteW(nullptr, L"open", out.c_str(), nullptr, nullptr, SW_SHOWNORMAL); CoUninitialize(); }).detach();
+        return;
+    }
+    TD.http = std::make_shared<Http>(ActiveServer(), g_cfg.token);
+    TD.got = std::make_shared<std::atomic<int64_t>>(0);
+    TD.total = it.s; TD.t0 = GetTickCount(); TD.open = open;
+    ToolSetBusy(true); ToolBusyText();
+    HWND h = T.win; auto http = TD.http; auto got = TD.got; std::string root = g_cfg.conns[T.conn].name;
+    std::thread([=] {
+        std::wstring part = out + L".받는중";
+        Resp r = http->Download("/v1/version", {{"root", root}, {"path", it.p}, {"id", it.id}}, part, got.get());
+        bool ok = r.ok();
+        std::string err = ok ? "" : (r.error.empty() ? std::to_string(r.status) : r.error);
+        if (ok) {
+            SetFileAttributesW(part.c_str(), FILE_ATTRIBUTE_NORMAL);
+            if (it.m) { HANDLE f = CreateFileW(part.c_str(), FILE_WRITE_ATTRIBUTES, 0, nullptr, OPEN_EXISTING, 0, nullptr); if (f != INVALID_HANDLE_VALUE) { FILETIME ft = NsToFt(it.m); SetFileTime(f, nullptr, nullptr, &ft); CloseHandle(f); } }
+            if (!MoveFileExW(part.c_str(), out.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+                ok = false; err = GetLastError() == ERROR_SHARING_VIOLATION || GetLastError() == ERROR_ACCESS_DENIED ? "같은 이름의 파일이 열려 있어 바꿀 수 없음 (그 파일을 닫고 다시)" : "파일 이름을 바꾸지 못함";
+                DeleteFileW(part.c_str());
+            }
+        } else DeleteFileW(part.c_str());
+        std::wstring msg = ok ? (open ? L"받았습니다. 여는 중… (읽기용 사본: " + out + L")" : L"저장했습니다: " + out)
+                              : (err == "취소됨" ? std::wstring(L"받기를 취소했습니다.") : (open ? L"받지 못했습니다: " : L"저장하지 못했습니다: ") + W(err));
+        auto* s = new std::wstring(msg);
+        if (!PostMessageW(h, WM_APP_TDONE, 0, (LPARAM)s)) delete s;
+        if (ok && open) { CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED); ShellExecuteW(nullptr, L"open", out.c_str(), nullptr, nullptr, SW_SHOWNORMAL); CoUninitialize(); }
+    }).detach();
 }
 static std::wstring VersionName(const ToolItem& it) {
     std::wstring leaf = W(Leaf(it.p)); size_t dot = leaf.rfind(L'.');
@@ -477,45 +532,38 @@ static std::wstring VersionName(const ToolItem& it) {
     std::wstring tag = L" (" + t + L" 판)";
     return dot == std::wstring::npos || dot == 0 ? leaf + tag : leaf.substr(0, dot) + tag + leaf.substr(dot);
 }
+static bool ToolReady(std::vector<int>& sel) {
+    sel = ToolSel();
+    if (T.busy) { if (!TD.http) SetWindowTextW(T.info, L"아직 하던 일을 마치는 중입니다. 잠시 뒤 다시 누르세요."); return false; }
+    if (sel.empty()) { SetWindowTextW(T.info, L"먼저 목록에서 판을 하나 고르세요."); return false; }
+    return true;
+}
 static void ToolOpen() {
-    auto sel = ToolSel(); if (sel.empty() || T.busy) return;
+    std::vector<int> sel; if (!ToolReady(sel)) return;
     ToolItem it = T.items[sel[0]];
     std::wstring dir = KnownFolder(FOLDERID_LocalAppData) + L"\\Temp\\Mydrive 이전 버전";
     SHCreateDirectoryExW(nullptr, dir.c_str(), nullptr);
-    std::wstring out = dir + L"\\" + VersionName(it);
-    T.busy = true; SetWindowTextW(T.info, L"그 판을 받는 중…");
-    HWND h = T.win;
-    std::thread([=] {
-        std::string err; bool ok = ToolDownload(it, out, err);
-        if (ok) ShellExecuteW(nullptr, L"open", out.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
-        auto* s = new std::wstring(ok ? L"열었습니다 (읽기용 사본: " + out + L")" : L"받지 못했습니다: " + W(err));
-        if (!PostMessageW(h, WM_APP_TDONE, 0, (LPARAM)s)) delete s;
-    }).detach();
+    ToolFetch(it, dir + L"\\" + VersionName(it), true);
 }
 static void ToolSaveAs() {
-    auto sel = ToolSel(); if (sel.empty() || T.busy) return;
+    std::vector<int> sel; if (!ToolReady(sel)) return;
     ToolItem it = T.items[sel[0]];
     wchar_t file[MAX_PATH]; wcsncpy_s(file, VersionName(it).c_str(), _TRUNCATE);
     OPENFILENAMEW of{sizeof of}; of.hwndOwner = T.win; of.lpstrFile = file; of.nMaxFile = MAX_PATH;
     of.lpstrFilter = L"모든 파일\0*.*\0"; of.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
-    if (!GetSaveFileNameW(&of)) return;
-    std::wstring out = file;
-    T.busy = true; SetWindowTextW(T.info, L"저장하는 중…");
-    HWND h = T.win;
-    std::thread([=] {
-        std::string err; bool ok = ToolDownload(it, out, err);
-        auto* s = new std::wstring(ok ? L"저장했습니다: " + out : L"저장하지 못했습니다: " + W(err));
-        if (!PostMessageW(h, WM_APP_TDONE, 0, (LPARAM)s)) delete s;
-    }).detach();
+    SetWindowTextW(T.info, L"저장할 곳을 고르는 창을 열었습니다. (안 보이면 작업 표시줄에서 찾아 주세요)");
+    AllowSetForegroundWindow(ASFW_ANY);   // 파일 고르기 창을 다른 프로그램이 대신 띄울 때도 앞에 나오게
+    if (!GetSaveFileNameW(&of)) { SetWindowTextW(T.info, L"저장을 취소했습니다."); return; }
+    ToolFetch(it, file, false);
 }
 static void ToolRestore() {
-    auto sel = ToolSel(); if (sel.empty() || T.busy) return;
+    std::vector<int> sel; if (!ToolReady(sel)) return;
     std::wstring q = T.deleted
         ? Fmt(L"고른 파일 %d개를 원래 자리에 되살릴까요?\n\nNAS에 다시 만들고, 곧 이 PC에도 나타납니다.", (int)sel.size())
         : L"이 파일을 고른 판(" + NsText(T.items[sel[0]].replaced) + L" 전)으로 되돌릴까요?\n\n지금 판은 지우지 않고 이전 버전으로 남겨 두므로, 다시 되돌릴 수 있습니다.";
     if (MessageBoxW(T.win, q.c_str(), L"Mydrive", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return;
     std::vector<ToolItem> its; for (int i : sel) its.push_back(T.items[i]);
-    T.busy = true; SetWindowTextW(T.info, L"NAS에서 되돌리는 중…");
+    ToolSetBusy(true); SetWindowTextW(T.info, L"NAS에서 되돌리는 중…");
     HWND h = T.win; std::string root = g_cfg.conns[T.conn].name; bool del = T.deleted;
     std::thread([=] {
         Http http(ActiveServer(), g_cfg.token);
@@ -584,7 +632,7 @@ static LRESULT CALLBACK ToolProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     }
     case WM_APP_TDONE: {
         auto* s = (std::wstring*)lp;
-        T.busy = false;
+        TD.http.reset(); ToolSetBusy(false);
         if (wp == 1) ToolLoad();   // 되돌린 뒤 목록 새로
         SetWindowTextW(T.info, s->c_str());
         delete s;
@@ -605,10 +653,16 @@ static LRESULT CALLBACK ToolProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDT_OPEN: ToolOpen(); break;
         case IDT_SAVE: ToolSaveAs(); break;
         case IDT_RESTORE: case IDOK: ToolRestore(); break;
-        case IDT_CLOSE: case IDCANCEL: DestroyWindow(h); break;
+        case IDT_CLOSE: case IDCANCEL:
+            if (TD.http) { TD.http->cancel = true; SetWindowTextW(T.info, L"취소하는 중…"); break; }   // 받는 중이면 받기만 멈춤
+            DestroyWindow(h); break;
         }
         return 0;
-    case WM_CLOSE: DestroyWindow(h); return 0;
+    case WM_TIMER: if (wp == 1) ToolBusyText(); return 0;
+    case WM_CLOSE:
+        if (TD.http && MessageBoxW(h, L"아직 받는 중입니다. 멈추고 창을 닫을까요?", L"Mydrive", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) return 0;
+        if (TD.http) TD.http->cancel = true;
+        DestroyWindow(h); return 0;
     case WM_DESTROY: PostQuitMessage(0); return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
