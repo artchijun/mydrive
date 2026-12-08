@@ -1170,7 +1170,7 @@ static void WebToggle(int i) {
 }
 
 // ---------- 휴대폰 알아보기: 휴대폰 Mydrive 에서 'PC 에서 이 휴대폰 열기'를 켜면 알림 → 누르면 연결 ----------
-//   30초마다 NAS 에 휴대폰 목록을 물어봄 (다른 스레드). 새로 켜진 휴대폰이 아직 붙어 있지 않으면 알림을 띄움
+//   10초마다 NAS 에 휴대폰 목록을 물어봄 (다른 스레드). 새로 켜진 휴대폰이 아직 붙어 있지 않으면 알림을 띄움
 #define WM_APP_PHONES (WM_APP + 40)
 static std::set<std::string> g_phonesOn;          // 지난번에 켜져 있던 휴대폰
 static bool g_phonesFirst = true, g_phonesAsking = false;
@@ -1185,7 +1185,7 @@ static bool WebRunning(const std::string& cname) {
 }
 static void PhonesTick() {
     uint64_t now = GetTickCount64();
-    if (g_phonesAsking || g_cfg.token.empty() || (g_phonesAt && now - g_phonesAt < 30000)) return;
+    if (g_phonesAsking || g_cfg.token.empty() || (g_phonesAt && now - g_phonesAt < 10000)) return;
     g_phonesAt = now; g_phonesAsking = true;
     std::wstring server = ActiveServer(); std::string token = g_cfg.token;
     std::thread([server, token] {
@@ -1195,38 +1195,54 @@ static void PhonesTick() {
         if (!PostMessageW(g_main, WM_APP_PHONES, 0, (LPARAM)s)) delete s;
     }).detach();
 }
-// 휴대폰 웹드라이브 붙이기: 있으면 [연결], 없으면 새로 만듦 (빈 드라이브 문자 — P 를 먼저)
-static void ConnectPhone(const std::string& name) {
+// 휴대폰 웹드라이브 붙이기: 있으면 그 작업을 켜고, 없으면 새로 만듦 (빈 드라이브 문자 — P 를 먼저). 붙였으면 true
+static bool AttachPhone(const std::string& name) {
     int i = PhoneConn(name);
-    if (i >= 0) { if (!WebRunning(g_cfg.conns[i].name)) WebToggle(i); Popup_Show(3); return; }
-    if (!WinFspInstalled()) { MessageBoxW(nullptr, L"WinFsp가 깔려 있지 않아 휴대폰을 드라이브로 붙일 수 없습니다.\n설정 → 웹드라이브 작업에서 WinFsp를 설치하세요.", L"Mydrive", MB_ICONINFORMATION | MB_TOPMOST); return; }
-    std::wstring fl = FreeDriveLetters();
-    if (fl.empty()) { MessageBoxW(nullptr, L"비어 있는 드라이브 문자가 없습니다.", L"Mydrive", MB_ICONINFORMATION | MB_TOPMOST); return; }
-    wchar_t letter = fl.find(L'P') != std::wstring::npos ? L'P' : fl[0];
-    Conn c; c.name = "~phone:" + name; c.web = true; c.mount = std::wstring(1, letter) + L":";
-    g_cfg.conns.push_back(c);
+    if (i >= 0 && WebRunning(g_cfg.conns[i].name)) return false;
+    if (!WinFspInstalled()) return false;
+    if (i < 0) {
+        std::wstring fl = FreeDriveLetters();
+        if (fl.empty()) return false;
+        wchar_t letter = fl.find(L'P') != std::wstring::npos ? L'P' : fl[0];
+        Conn c; c.name = "~phone:" + name; c.web = true; c.mount = std::wstring(1, letter) + L":";
+        g_cfg.conns.push_back(c);
+        i = (int)g_cfg.conns.size() - 1;
+    }
+    Conn& c = g_cfg.conns[i];
+    c.off = false;
     SaveCfg();
-    StartWebDrive(g_cfg.conns.back());
-    AddAlert(A_SETTINGS, L"휴대폰 '" + W(name) + L"' 을 웹드라이브로 붙임", c.mount);
-    Popup_Show(3);
+    StartWebDrive(c);
+    AddAlert(A_SETTINGS, L"휴대폰 '" + W(name) + L"' 이 켜져 웹드라이브로 붙임", WebMount(c));
+    TrayBalloon(L"Mydrive · 휴대폰 '" + W(name) + L"' 연결", WebMount(c) + L" 드라이브로 붙였습니다. 눌러서 열기", NIIF_INFO, WebMount(c) + L"\\");
+    return true;
 }
+// 휴대폰이 꺼지면 그 드라이브를 뗌 (설정은 그대로 — 다시 켜지면 저절로 붙음)
+static void DetachPhone(const std::string& name) {
+    int i = PhoneConn(name);
+    if (i < 0) return;
+    auto it = std::find_if(g_webdrives.begin(), g_webdrives.end(), [&](auto& w) { return w->cfg().name == g_cfg.conns[i].name; });
+    if (it == g_webdrives.end()) return;
+    (*it)->Stop();
+    g_webdrives.erase(it);
+    AddAlert(A_SETTINGS, L"휴대폰 '" + W(name) + L"' 이 꺼져 웹드라이브를 뗌", WebMount(g_cfg.conns[i]));
+}
+static void ConnectPhone(const std::string& name) { AttachPhone(name); Popup_Show(3); }
+// 휴대폰에서 'PC 에서 이 휴대폰 열기'를 켜면 저절로 붙이고, 끄면 저절로 뗌
+//   PC 에서 [연결 끊기]로 떼어 둔 것은 켜져 있는 동안 다시 붙이지 않음 — 휴대폰에서 끄고 다시 켜면 다시 붙음
 static void OnPhones(const std::string& body) {
     g_phonesAsking = false;
     json j = json::parse(body, nullptr, false);
     if (!j.is_array()) return;
     std::set<std::string> on;
-    for (auto& x : j) if (x.value("online", false)) on.insert(x.value("name", std::string()));
+    for (auto& x : j) if (x.value("online", false)) { std::string n = x.value("name", std::string()); if (!n.empty()) on.insert(n); }
     for (auto& n : on) {
-        if (n.empty() || g_phonesOn.count(n)) continue;          // 계속 켜져 있던 것
+        bool fresh = !g_phonesOn.count(n);   // 새로 켜짐 (앱을 막 켰을 때 켜져 있던 것도)
         int i = PhoneConn(n);
-        if (i >= 0 && WebRunning(g_cfg.conns[i].name)) continue;  // 이미 붙어 있음
-        if (g_phonesFirst && i < 0) continue;                    // 앱을 막 켰을 때 한 번도 붙인 적 없는 휴대폰은 조용히
-        TrayBalloon(L"Mydrive · 휴대폰 '" + W(n) + L"'",
-                    (i >= 0 ? L"휴대폰에서 'PC에서 열기'를 켰습니다. 눌러서 연결 (" + WebMount(g_cfg.conns[i]) + L")"
-                            : L"휴대폰에서 'PC에서 열기'를 켰습니다. 눌러서 이 PC에 드라이브로 붙이기"), NIIF_INFO);
-        g_balloonPhone = n;
-        break;   // 알림은 하나씩
+        if (fresh || (i >= 0 && !g_cfg.conns[i].off)) AttachPhone(n);
     }
+    for (auto& n : g_phonesOn) if (!on.count(n)) DetachPhone(n);
+    if (g_phonesFirst)   // 앱을 막 켰을 때: 꺼져 있는 휴대폰의 드라이브는 붙여 두지 않음
+        for (auto& c : std::vector<Conn>(g_cfg.conns)) if (c.web && c.name.rfind("~phone:", 0) == 0 && !on.count(c.name.substr(7))) DetachPhone(c.name.substr(7));
     g_phonesOn = on; g_phonesFirst = false;
 }
 

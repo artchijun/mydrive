@@ -478,6 +478,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case WM_CONTEXTMENU: TrayMenu(); break;
         case NIN_BALLOONUSERCLICK:
             if (!g_balloonPhone.empty()) { std::string n = g_balloonPhone; g_balloonPhone.clear(); ConnectPhone(n); }
+            else if (g_balloonReveal.size() == 3 && g_balloonReveal[1] == L':') { ShellExecuteW(nullptr, L"open", g_balloonReveal.c_str(), nullptr, nullptr, SW_SHOWNORMAL); g_balloonReveal.clear(); }   // 드라이브를 엶
             else if (!g_balloonReveal.empty()) { RevealInExplorer(g_balloonReveal); g_balloonReveal.clear(); }
             else Popup_Show(g_icoState == T_STUCK ? 0 : -1);
             break;
