@@ -52,6 +52,7 @@ struct Config {
     int dailyAt = -1;                        // 0 이상이면 매일 이 시각(자정부터 분)에 맞춤 (everyHours 보다 먼저)
     int idlePcMin = 0;                       // 조건: 마우스·키보드 입력이 이만큼(분) 없을 때만 자동으로 맞춤 (0 = 따지지 않음)
     bool idleDisk = false;                   // 조건: 이 PC 폴더가 있는 드라이브가 한가할 때만 자동으로 맞춤
+    int condMaxMin = 0;                      // 조건 때문에 이만큼(분) 넘게 기다렸으면 조건을 무시하고 맞춤 (0 = 끝없이 기다림)
 };
 
 struct Stats {
@@ -203,6 +204,7 @@ private:
     uint64_t lastPing_ = 0;
     std::atomic<int> condWait_{0};
     uint64_t condAt_ = 0; int condLast_ = 0;
+    uint64_t condSince_ = 0;                 // 조건 때문에 기다리기 시작한 때 (0 = 기다리지 않음)
     int CondNow();                 // 조건 확인: 0 맞음 · 1 PC 사용 중 · 2 드라이브 바쁨 (20초 동안 기억)
     bool WaitTurn();               // 'N시간마다'·'원할 때만': 때가 아니면 기다리고 false
     HANDLE wake_ = nullptr;

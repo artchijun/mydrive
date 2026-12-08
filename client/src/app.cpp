@@ -43,6 +43,7 @@ struct Conn {
     int dailyAt = -1;                 // 0 이상: 매일 이 시각 (자정부터 분) — every 보다 먼저
     bool idlePc = false; int idlePcMin = 10;   // 조건: PC 를 이만큼(분) 쓰지 않을 때만
     bool idleDisk = false;            // 조건: 드라이브가 한가할 때만
+    bool condMax = false; int condMaxMin = 60;   // 그래도 조건 때문에 이만큼(분) 넘게 기다리면 맞춤
 };
 // '언제 맞출지' 고르기 칸: 0 실시간 · 1 지정 시간마다 · 2 매일 정해진 시각 · 3 원할 때만
 static const wchar_t* kWhenName[] = {L"실시간 (바뀌면 바로)", L"지정 시간마다", L"매일 정해진 시각", L"원할 때만 ([지금 동기화]를 누를 때)"};
@@ -145,6 +146,7 @@ static void LoadCfg() {
         x.dailyAt = c.value("dailyAt", -1);
         x.idlePc = c.value("idlePc", false); x.idlePcMin = std::clamp(c.value("idlePcMin", 10), 1, 240);
         x.idleDisk = c.value("idleDisk", false);
+        x.condMax = c.value("condMax", false); x.condMaxMin = std::clamp(c.value("condMaxMin", 60), 5, 1440);
         g_cfg.conns.push_back(x);
     }
     // 예전 '우선순위 높음' 짝은 맨 위로 (이제는 목록 순서 = 우선순위)
@@ -159,7 +161,7 @@ static void SaveCfg() {
     j["upKBps"] = g_cfg.upKBps; j["downKBps"] = g_cfg.downKBps; j["autoUpdate"] = g_cfg.autoUpdate; j["skipBuiltin"] = g_cfg.skipMask;
     j["connections"] = json::array();
     for (auto& c : g_cfg.conns)
-        j["connections"].push_back({{"name", c.name}, {"local", U(c.local)}, {"skipDirs", c.skip}, {"priorityDirs", c.prio}, {"onDemand", c.onDemand}, {"keepDirs", c.keep}, {"mode", c.web ? "webdrive" : "sync"}, {"mount", U(c.mount)}, {"label", U(c.label)}, {"off", c.off}, {"paused", c.paused}, {"pauseUntil", c.pauseUntil}, {"every", c.every}, {"dailyAt", c.dailyAt}, {"idlePc", c.idlePc}, {"idlePcMin", c.idlePcMin}, {"idleDisk", c.idleDisk}});
+        j["connections"].push_back({{"name", c.name}, {"local", U(c.local)}, {"skipDirs", c.skip}, {"priorityDirs", c.prio}, {"onDemand", c.onDemand}, {"keepDirs", c.keep}, {"mode", c.web ? "webdrive" : "sync"}, {"mount", U(c.mount)}, {"label", U(c.label)}, {"off", c.off}, {"paused", c.paused}, {"pauseUntil", c.pauseUntil}, {"every", c.every}, {"dailyAt", c.dailyAt}, {"idlePc", c.idlePc}, {"idlePcMin", c.idlePcMin}, {"idleDisk", c.idleDisk}, {"condMax", c.condMax}, {"condMaxMin", c.condMaxMin}});
     std::string s = j.dump(2);
     std::wstring tmp = CfgPath() + L".tmp";
     FILE* f = _wfopen(tmp.c_str(), L"wb");
@@ -291,7 +293,7 @@ static void StartEngines() {
         ec.excludes = SplitW(g_cfg.excludes); ec.maxFileSize = (int64_t)g_cfg.maxSizeMB * 1024 * 1024;
         ec.skipDirs = c.skip; ec.priorityDirs = c.prio; ec.rank = rank++; ec.onDemand = c.onDemand;
         ec.keepDirs = c.keep; ec.autoFreeDays = g_cfg.autoFreeDays; ec.everyHours = c.every;
-        ec.dailyAt = c.dailyAt; ec.idlePcMin = c.idlePc ? c.idlePcMin : 0; ec.idleDisk = c.idleDisk;
+        ec.dailyAt = c.dailyAt; ec.idlePcMin = c.idlePc ? c.idlePcMin : 0; ec.idleDisk = c.idleDisk; ec.condMaxMin = (c.idlePc || c.idleDisk) && c.condMax ? c.condMaxMin : 0;
         ec.quietSec = g_cfg.quietSec; ec.maxDeferSec = g_cfg.maxDeferSec; ec.rescanMin = g_cfg.rescanMin;
         wchar_t pc[MAX_COMPUTERNAME_LENGTH + 1]; DWORD pn = MAX_COMPUTERNAME_LENGTH + 1;
         if (GetComputerNameW(pc, &pn)) ec.pcName = pc;
@@ -1722,7 +1724,7 @@ static void PickClick(int r, int x, bool dbl) {
 }
 enum { IDP_TAB0 = 720, IDP_TAB1, IDP_TAB2, IDP_OD, IDP_ALL, IDP_ROOT, IDP_LOCAL, IDP_BROWSE, IDP_LINE, IDP_DESC };
 enum { IDP_WEB = 740, IDP_MFOLDER, IDP_MDRIVE, IDP_LETTER, IDP_MLABEL, IDP_WFSP, IDP_WDESC, IDP_DNAME, IDP_DNAMEL, IDP_EVERY, IDP_EVERYL,
-       IDP_HOURS, IDP_HOURSL, IDP_DHOUR, IDP_DHOURL, IDP_DMIN, IDP_DMINL, IDP_IDLEPC, IDP_IDLEMIN, IDP_IDLEMINL, IDP_IDLEDISK, IDP_WHENDESC };
+       IDP_HOURS, IDP_HOURSL, IDP_DHOUR, IDP_DHOURL, IDP_DMIN, IDP_DMINL, IDP_IDLEPC, IDP_IDLEMIN, IDP_IDLEMINL, IDP_IDLEDISK, IDP_WHENDESC, IDP_CMAX, IDP_CMAXMIN, IDP_CMAXL };
 static std::vector<HWND> p_pg[3];
 static HWND p_od, p_all, p_local, p_rootBox;
 static HWND p_web, p_mFolder, p_mDrive, p_letter, p_mLabel, p_wfsp, p_wdesc, p_mdesc, p_tip;   // 웹드라이브 고르기
@@ -1730,16 +1732,19 @@ static HWND p_dname, p_dnameL;   // 웹드라이브 이름 (드라이브 문자�
 static HWND p_every, p_everyL;   // 언제 맞출지 (동기화만 — 웹드라이브는 늘 바로)
 static HWND p_hours, p_hoursL, p_dHour, p_dHourL, p_dMin, p_dMinL;   // 지정 시간마다: 몇 시간 / 매일: 몇 시 몇 분
 static HWND p_idlePc, p_idleMin, p_idleMinL, p_idleDisk, p_whenDesc;   // 조건: PC·드라이브 유휴
+static HWND p_cmax, p_cmaxMin, p_cmaxL;   // 그래도 최대 ~분 안에는 한 번
 // 언제 맞출지 칸들: 고른 것에 맞춰 시간 칸을 보이고 숨김
 static void PickWhenUi(bool show) {
     int k = (int)SendMessageW(p_every, CB_GETCURSEL, 0, 0);
-    for (HWND c : {p_every, p_everyL, p_idlePc, p_idleMin, p_idleMinL, p_idleDisk, p_whenDesc}) ShowWindow(c, show ? SW_SHOW : SW_HIDE);
+    for (HWND c : {p_every, p_everyL, p_idlePc, p_idleMin, p_idleMinL, p_idleDisk, p_whenDesc, p_cmax, p_cmaxMin, p_cmaxL}) ShowWindow(c, show ? SW_SHOW : SW_HIDE);
     for (HWND c : {p_hours, p_hoursL}) ShowWindow(c, show && k == 1 ? SW_SHOW : SW_HIDE);
     for (HWND c : {p_dHour, p_dHourL, p_dMin, p_dMinL}) ShowWindow(c, show && k == 2 ? SW_SHOW : SW_HIDE);
     EnableWindow(p_idleMin, ChkGet(p_idlePc));
     bool manual = k == 3;   // 원할 때만: 조건은 쓰지 않음
     EnableWindow(p_idlePc, !manual); EnableWindow(p_idleDisk, !manual);
-    InvalidateRect(p_idlePc, nullptr, TRUE); InvalidateRect(p_idleDisk, nullptr, TRUE);
+    bool anyCond = !manual && (ChkGet(p_idlePc) || ChkGet(p_idleDisk));   // 조건이 하나라도 켜져야 뜻이 있음
+    EnableWindow(p_cmax, anyCond); EnableWindow(p_cmaxMin, anyCond && ChkGet(p_cmax));
+    InvalidateRect(p_idlePc, nullptr, TRUE); InvalidateRect(p_idleDisk, nullptr, TRUE); InvalidateRect(p_cmax, nullptr, TRUE);
 }
 static void PickTab(HWND h, int k);
 static std::wstring PickLetter() { std::wstring s = GetText(p_letter); return s.size() >= 2 ? s.substr(0, 2) : L""; }
@@ -1967,13 +1972,21 @@ static LRESULT CALLBACK PickProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             p_idleMinL = Ctl(h, L"STATIC", L"분 동안 마우스·키보드를 쓰지 않았을 때", SS_LEFT | SS_NOPREFIX, IDP_IDLEMINL); MoveWindow(p_idleMinL, x + S(234), wy + S(44), CW - S(234), S(22), TRUE);
             p_idleDisk = Ctl(h, L"BUTTON", L"드라이브가 한가할 때만 (이 PC 폴더가 있는 디스크를 다른 프로그램이 많이 쓰지 않을 때)", BS_AUTOCHECKBOX | WS_TABSTOP, IDP_IDLEDISK);
             MakeChk(p_idleDisk); ChkSet(p_idleDisk, t_conn.idleDisk); MoveWindow(p_idleDisk, x, wy + S(74), CW, S(26), TRUE);
+            // 그래도 최대 [60] 분 안에는 한 번 맞추기
+            p_cmax = Ctl(h, L"BUTTON", L"그래도 최대", BS_AUTOCHECKBOX | WS_TABSTOP, IDP_CMAX);
+            MakeChk(p_cmax); ChkSet(p_cmax, t_conn.condMax); MoveWindow(p_cmax, x, wy + S(108), S(176), S(26), TRUE);
+            p_cmaxMin = Ctl(h, L"EDIT", std::to_wstring(t_conn.condMaxMin).c_str(), WS_TABSTOP | ES_AUTOHSCROLL | ES_NUMBER | ES_CENTER, IDP_CMAXMIN);
+            MoveWindow(p_cmaxMin, x + S(180), wy + S(107), S(48), S(28), TRUE); SendMessageW(p_cmaxMin, EM_LIMITTEXT, 4, 0);
+            p_cmaxL = Ctl(h, L"STATIC", L"분 안에는 한 번 맞추기 (위 조건이 계속 안 맞아도)", SS_LEFT | SS_NOPREFIX, IDP_CMAXL); MoveWindow(p_cmaxL, x + S(234), wy + S(112), CW - S(234), S(22), TRUE);
             p_whenDesc = Ctl(h, L"STATIC", L"조건은 자동으로 맞출 때만 따집니다. [지금 동기화]는 언제나 바로 맞춥니다 — 알림 영역 Mydrive 창 위쪽 · 작업 줄의 ⟳ · 탐색기 오른쪽 클릭", SS_LEFT | SS_NOPREFIX, IDP_WHENDESC);
-            SendMessageW(p_whenDesc, WM_SETFONT, (WPARAM)g_fontSmall, TRUE); MoveWindow(p_whenDesc, x, wy + S(106), CW, S(36), TRUE);
+            SendMessageW(p_whenDesc, WM_SETFONT, (WPARAM)g_fontSmall, TRUE); MoveWindow(p_whenDesc, x, wy + S(144), CW, S(36), TRUE);
             AddTip(p_tip, p_every, L"실시간: PC나 NAS에서 바뀌면 몇 초 안에 맞춥니다.\n지정 시간마다: 바뀐 것을 알아 두었다가 정한 시간마다 한 번에 맞춥니다.\n매일 정해진 시각: 하루에 한 번, 정한 시각에 맞춥니다 (그때 PC가 꺼져 있었으면 켠 뒤 바로).\n원할 때만: [지금 동기화]를 누를 때만 맞춥니다.\n열어 보려는 온라인 전용 파일은 언제든 바로 받습니다.");
             AddTip(p_tip, p_everyL, L"이 작업을 언제 NAS와 맞출지 정합니다. 휴대폰 앱의 '언제'와 같습니다.");
             AddTip(p_tip, p_hours, L"몇 시간마다 맞출지 (1~168시간)");
             AddTip(p_tip, p_dHour, L"매일 맞출 시각 (이 PC의 시간)");
             AddTip(p_tip, p_idlePc, L"켜면, 맞출 때가 되어도 PC를 쓰는 중이면 기다렸다가 정한 시간 동안 마우스·키보드 입력이 없을 때 맞춥니다. 실시간에서도 쓸 수 있습니다.");
+            AddTip(p_tip, p_cmax, L"켜면, PC를 계속 쓰거나 드라이브가 계속 바빠도 조건 때문에 이 시간(5~1440분)을 넘게 미루지 않고 한 번 맞춥니다. 위 조건을 하나 이상 켰을 때만 쓸 수 있습니다.");
+            AddTip(p_tip, p_cmaxMin, L"조건이 안 맞아 기다리기 시작한 때부터 셉니다 (5~1440분)");
             AddTip(p_tip, p_idleDisk, L"켜면, 이 PC 폴더가 있는 드라이브가 바쁠 때(쉬는 시간이 85% 아래) 기다렸다가 한가해지면 맞춥니다. 게임·영상 작업·다른 복사 중에 방해하지 않게.");
         }
         p_wfsp = Ctl(h, L"BUTTON", L"WinFsp 설치", BS_PUSHBUTTON | WS_TABSTOP, IDP_WFSP);
@@ -2069,7 +2082,8 @@ static LRESULT CALLBACK PickProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case IDP_MFOLDER: t_conn.mount.clear(); PickModeUi(); break;
         case IDP_EVERY: if (HIWORD(wp) == CBN_SELCHANGE) PickWhenUi(true); break;
         case IDP_IDLEPC: ChkSet(p_idlePc, !ChkGet(p_idlePc)); PickWhenUi(true); break;
-        case IDP_IDLEDISK: ChkSet(p_idleDisk, !ChkGet(p_idleDisk)); break;
+        case IDP_IDLEDISK: ChkSet(p_idleDisk, !ChkGet(p_idleDisk)); PickWhenUi(true); break;
+        case IDP_CMAX: ChkSet(p_cmax, !ChkGet(p_cmax)); PickWhenUi(true); break;
         case IDP_MDRIVE: t_conn.mount = PickLetter(); PickModeUi(); break;
         case IDP_LETTER: if (HIWORD(wp) == CBN_SELCHANGE && !t_conn.mount.empty()) t_conn.mount = PickLetter(); break;
         case IDP_WFSP: InstallWinFsp(h); break;
@@ -2101,6 +2115,7 @@ static LRESULT CALLBACK PickProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 t_conn.dailyAt = k == 2 ? std::clamp(dm, 0, 24 * 60 - 1) : -1;
                 t_conn.idlePc = ChkGet(p_idlePc); t_conn.idlePcMin = std::clamp(_wtoi(GetText(p_idleMin).c_str()), 1, 240);
                 t_conn.idleDisk = ChkGet(p_idleDisk);
+                t_conn.condMax = ChkGet(p_cmax); t_conn.condMaxMin = std::clamp(_wtoi(GetText(p_cmaxMin).c_str()), 5, 1440);
             }
             t_conn.name = name; t_conn.local = local;
             if (t_idx < 0) { s_conns.push_back(t_conn); s_sel = (int)s_conns.size() - 1; }

@@ -2074,9 +2074,20 @@ bool Engine::WaitTurn() {
     }
     if (cond) {
         int c = CondNow();
-        condWait_ = c;
-        if (c) { WaitForSingleObject(wake_, 30000); return false; }
+        if (c) {
+            uint64_t now = GetTickCount64();
+            if (!condSince_) condSince_ = now;
+            if (cfg_.condMaxMin > 0 && now - condSince_ >= (uint64_t)cfg_.condMaxMin * 60000) {   // 너무 오래 미뤘음: 이번엔 맞춤
+                LOG("[%s] %s 중이지만 %d분을 넘게 기다려 한 번 맞춤", cfg_.name.c_str(), c == 1 ? "PC를 쓰는" : "드라이브가 바쁜", cfg_.condMaxMin);
+                condSince_ = 0; condWait_ = 0;
+                return true;
+            }
+            condWait_ = c;
+            WaitForSingleObject(wake_, 30000); return false;
+        }
+        condSince_ = 0;
     }
+    condWait_ = 0;
     return true;
 }
 
