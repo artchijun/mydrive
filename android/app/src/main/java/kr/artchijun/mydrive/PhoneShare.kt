@@ -43,6 +43,9 @@ class PhoneShareService : Service() {
             private set
         @Volatile var status = ""
             private set
+        /** 켜고 꺼질 때 부름 (보고 있는 화면을 새로 — 알림의 [끄기]로 꺼도 앱 안 글씨가 바로 바뀌게). 화면 스레드에서 부름 */
+        @Volatile var listener: (() -> Unit)? = null
+        private fun changed() { listener?.let { l -> android.os.Handler(android.os.Looper.getMainLooper()).post { l() } } }
         fun start(ctx: Context) { Prefs(ctx).putBool("phoneShare", true); ctx.startForegroundService(Intent(ctx, PhoneShareService::class.java)) }
         fun stop(ctx: Context) { Prefs(ctx).putBool("phoneShare", false); ctx.stopService(Intent(ctx, PhoneShareService::class.java)) }
         /** 켜져 있으면 끄고, 꺼져 있으면 켬 (홈·왼쪽 메뉴·빠른 설정 타일·앱 아이콘 길게 누르기에서 같이 씀). 켰으면 true */
@@ -83,7 +86,7 @@ class PhoneShareService : Service() {
         startForeground(ID, note("NAS 에 연결하는 중…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (!running) {
             running = true; stopping = false
-            refreshTile(this)
+            refreshTile(this); changed()
             repeat(3) { n -> workers += Thread({ loop(n) }, "phoneshare-$n").apply { start() } }   // 동시에 3가지 요청까지
             workers += Thread({ localMain() }, "phoneshare-local").apply { start() }
         }
@@ -91,7 +94,7 @@ class PhoneShareService : Service() {
     }
 
     override fun onDestroy() {
-        stopping = true; running = false; status = ""; refreshTile(this)
+        stopping = true; running = false; status = ""; refreshTile(this); changed()
         try { local?.close() } catch (_: Exception) {}
         local = null
         workers.forEach { it.interrupt() }; workers.clear(); super.onDestroy()

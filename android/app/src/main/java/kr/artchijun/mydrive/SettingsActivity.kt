@@ -45,7 +45,7 @@ class SettingsActivity : Activity() {
         render()
     }
 
-    override fun onResume() { super.onResume(); render() }   // 클라우드 연결을 마치고 돌아와도 새로
+    override fun onResume() { super.onResume(); render(); PhoneShareService.listener = { render() } }   // 클라우드 연결을 마치고 돌아와도 새로 · 'PC 에서 열기'가 켜지고 꺼지면 새로
 
     private fun changed(recreateMe: Boolean = false) {
         pf.putInt("stamp", pf.int("stamp", 0) + 1)

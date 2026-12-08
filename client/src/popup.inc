@@ -1175,6 +1175,8 @@ static void WebToggle(int i) {
 static std::set<std::string> g_phonesOn;          // 지난번에 켜져 있던 휴대폰
 static bool g_phonesFirst = true, g_phonesAsking = false;
 static uint64_t g_phonesAt = 0;
+static json g_phoneDirect = json::object();         // 휴대폰마다 바로 연결 {addr, key} (켜진 회차를 알아보는 데 씀)
+static std::map<std::string, int> g_phoneMiss;      // 켜졌다는데 답이 없던 횟수 (2번이면 꺼진 것으로)
 static void Popup_Show(int tab);
 static int PhoneConn(const std::string& name) {
     for (int i = 0; i < (int)g_cfg.conns.size(); i++) if (g_cfg.conns[i].web && g_cfg.conns[i].name == "~phone:" + name) return i;
@@ -1188,20 +1190,36 @@ static void PhonesTick() {
     if (g_phonesAsking || g_cfg.token.empty() || (g_phonesAt && now - g_phonesAt < 10000)) return;
     g_phonesAt = now; g_phonesAsking = true;
     std::wstring server = ActiveServer(); std::string token = g_cfg.token;
-    std::thread([server, token] {
+    json known = g_phoneDirect;   // 휴대폰마다 지난번 바로 연결 {addr, key}
+    std::thread([server, token, known] {
         Http http(server, token);
         Resp r = http.Req(L"GET", "/v1/phones", {}, nullptr, 10);
-        json out = {{"phones", nullptr}, {"sess", json::object()}};
+        json out = {{"phones", nullptr}, {"direct", json::object()}, {"alive", json::object()}};
         json ph = r.ok() ? json::parse(r.body, nullptr, false) : json();
         if (ph.is_array()) {
             out["phones"] = ph;
-            // 켜진 휴대폰마다 이번에 켠 '회차'(바로 연결 열쇠 — 휴대폰에서 켤 때마다 새로 만듦)를 물어봄
-            //   NAS 는 휴대폰을 끄고 90초 안에 다시 켜면 계속 켜져 있던 것으로 보므로, 끄고 켠 것을 이것으로 알아냄
+            // NAS 는 휴대폰을 끄고 90초가 지나야 꺼졌다고 봄 → 켜졌다는 휴대폰에 직접 물어봐 정말 켜져 있는지 확인
+            //   1) 지난번 바로 연결 주소에 ping (2초): 되면 켜져 있음, 열쇠가 그대로면 같은 회차
+            //   2) 안 되면 NAS 를 거쳐 맨 위 목록 (8초): 답하면 켜져 있음 + 새 회차(열쇠)·주소, 답이 없으면 꺼짐
             for (auto& x : ph) if (x.value("online", false)) {
                 std::string n = x.value("name", std::string());
-                Resp l = http.Req(L"GET", "/v1/list", {{"root", "~phone:" + n}, {"path", ""}}, nullptr, 10);
-                json lj = l.ok() ? json::parse(l.body, nullptr, false) : json();
-                if (lj.is_object() && lj.contains("direct") && lj["direct"].is_object()) out["sess"][n] = lj["direct"].value("key", std::string());
+                bool alive = false;
+                if (known.contains(n) && known[n].is_object()) {
+                    std::string addr = known[n].value("addr", std::string()), key = known[n].value("key", std::string());
+                    if (!addr.empty()) {
+                        Http d(W("http://" + addr), key);
+                        if (d.Req(L"GET", "/v1/ping", {}, nullptr, 2).ok()) { alive = true; out["direct"][n] = known[n]; }
+                    }
+                }
+                if (!alive) {
+                    Resp l = http.Req(L"GET", "/v1/list", {{"root", "~phone:" + n}, {"path", ""}}, nullptr, 8);
+                    json lj = l.ok() ? json::parse(l.body, nullptr, false) : json();
+                    if (lj.is_object()) {
+                        alive = true;
+                        if (lj.contains("direct") && lj["direct"].is_object()) out["direct"][n] = lj["direct"];
+                    }
+                }
+                out["alive"][n] = alive;
             }
         }
         auto* s = new std::string(ph.is_array() ? out.dump() : "");
@@ -1235,8 +1253,9 @@ static void DetachPhone(const std::string& name) {
     if (i < 0) return;
     auto it = std::find_if(g_webdrives.begin(), g_webdrives.end(), [&](auto& w) { return w->cfg().name == g_cfg.conns[i].name; });
     if (it == g_webdrives.end()) return;
-    (*it)->Stop();
+    std::shared_ptr<WebDrive> w = *it;
     g_webdrives.erase(it);
+    std::thread([w] { w->Stop(); }).detach();   // 꺼진 휴대폰에 걸린 요청이 끝날 때까지 기다릴 수 있어 따로 (창이 멈추지 않게)
     AddAlert(A_SETTINGS, L"휴대폰 '" + W(name) + L"' 이 꺼져 웹드라이브를 뗌", WebMount(g_cfg.conns[i]));
 }
 static void ConnectPhone(const std::string& name) { AttachPhone(name); Popup_Show(3); }
@@ -1249,9 +1268,18 @@ static void OnPhones(const std::string& body) {
     if (!all.is_object() || !all["phones"].is_array()) return;
     json& j = all["phones"];
     std::set<std::string> on;
-    for (auto& x : j) if (x.value("online", false)) { std::string n = x.value("name", std::string()); if (!n.empty()) on.insert(n); }
+    for (auto& x : j) if (x.value("online", false)) {
+        std::string n = x.value("name", std::string());
+        if (n.empty()) continue;
+        bool alive = all["alive"].value(n, false);
+        int& miss = g_phoneMiss[n];
+        miss = alive ? 0 : miss + 1;
+        if (alive || (miss < 2 && g_phonesOn.count(n))) on.insert(n);   // 한 번 답이 없는 것은 봐줌 (잠깐 끊김)
+    }
     for (auto& n : on) {
-        std::string ss = all["sess"].value(n, std::string()), &prev = g_phoneSess[n];
+        std::string ss;
+        if (all["direct"].contains(n) && all["direct"][n].is_object()) { g_phoneDirect[n] = all["direct"][n]; ss = all["direct"][n].value("key", std::string()); }
+        std::string& prev = g_phoneSess[n];
         bool again = !ss.empty() && !prev.empty() && ss != prev;   // 끄고 금방 다시 켬
         bool fresh = !g_phonesOn.count(n) || again;                 // 새로 켜짐 (앱을 막 켰을 때 켜져 있던 것도)
         if (!ss.empty()) prev = ss;

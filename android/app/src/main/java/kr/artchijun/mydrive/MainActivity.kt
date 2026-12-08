@@ -165,6 +165,7 @@ class MainActivity : Activity(), Transfers.Listener {
         super.onResume()
         if (pf.int("stamp", 0) != stamp) { saveTabs(); recreate(); return }   // 설정을 바꾸고 돌아옴
         Transfers.listener = this; onTransfers()
+        PhoneShareService.listener = { if (tab.loc.kind == "home") load() }   // 'PC 에서 열기'가 켜지고 꺼지면 홈 칸 글씨를 새로
         if (findSyncHere()) adapter.notifyDataSetChanged()   // 동기화 화면에서 짝을 더하거나 뺐을 수 있음
         syncTick()
         Transfers.asking?.let { onAsk(it) }
