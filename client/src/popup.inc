@@ -1384,9 +1384,9 @@ static void OnClick(int id) {
     if (id == H_PIN) g_pinned = !g_pinned;
     else if (id == H_HELP) g_legend = !g_legend;
     else if (id == H_LEGEND) g_legend = false;
-    else if (id == H_SET) { g_pinned = true; OpenSettings(); }
+    else if (id == H_SET) OpenSettings();
     else if (id >= H_TAB0 && id <= H_TAB3) { g_tab = id - H_TAB0; g_legend = false; }
-    else if (id == H_WEBADD) { g_pinned = true; OpenSettings(); }
+    else if (id == H_WEBADD) OpenSettings();
     else if (id >= H_WEBTOG && id < H_WEBTOG + 100) WebToggle(id - H_WEBTOG);
     else if (id >= H_WEBOPEN && id < H_WEBOPEN + 100 && id - H_WEBOPEN < (int)g_cfg.conns.size()) {
         std::wstring m = WebMount(g_cfg.conns[id - H_WEBOPEN]);
@@ -1488,8 +1488,10 @@ static LRESULT CALLBACK PopupProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DPICHANGED: { RECT* r = (RECT*)lp; SetWindowPos(h, nullptr, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE); g_cv.Resize(); return 0; }
     case WM_ACTIVATE:
         if (LOWORD(wp) == WA_INACTIVE && !g_pinned && IsWindowVisible(h)) {
-            HWND to = (HWND)lp;   // 우리 메시지 상자·메뉴로 넘어간 것이면 닫지 않음
-            if (!to || GetWindow(to, GW_OWNER) != h) Popup_Hide();
+            // 우리 앱의 다른 창(설정·메시지 상자·메뉴)으로 넘어간 것이면 닫지 않음 — 고정 단추는 건드리지 않음
+            HWND to = (HWND)lp; DWORD pid = 0;
+            if (to) GetWindowThreadProcessId(to, &pid);
+            if (!to || pid != GetCurrentProcessId()) Popup_Hide();
         }
         return 0;
     case WM_NCHITTEST: {
