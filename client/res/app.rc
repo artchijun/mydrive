@@ -18,6 +18,7 @@
 209 ICON "menu_keep.ico"
 210 ICON "menu_free.ico"
 211 ICON "menu_move.ico"
+301 ICON "phone_drive.ico"
 1 RT_MANIFEST "app.manifest"
 
 VS_VERSION_INFO VERSIONINFO

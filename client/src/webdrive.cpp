@@ -10,6 +10,7 @@
 #include "http.h"
 #include "../third_party/json.hpp"
 #include <sddl.h>
+#include <shlobj.h>
 #include <shared_mutex>
 #include <unordered_map>
 #include <map>
@@ -225,6 +226,22 @@ struct WebDrive::Impl {
     // 네트워크 드라이브 주소 \\mydrive\<이름> 의 이름 (':' 등 쓸 수 없는 글자는 바꿈)
     std::wstring Share() const { std::wstring s = W((IsPhone() ? "phone-" : "") + Bare()); for (auto& ch : s) if (wcschr(L":\\/*?\"<>|", ch)) ch = L'_'; return s; }
     // 드라이브 문자로 붙인 네트워크 드라이브는 탐색기가 이름을 레지스트리에서 읽음 (MountPoints2\##mydrive#이름 → _LabelFromReg)
+    // 휴대폰 드라이브는 탐색기에서 휴대폰 그림으로 (이 사용자만: HKCU\Software\Classes\Applications\Explorer.exe\Drives\P\DefaultIcon)
+    //   그림은 Mydrive.exe 안의 301번 아이콘. 떼면 지움 (같은 문자를 다른 드라이브가 쓸 때 휴대폰 그림이 남지 않게)
+    void DriveIcon(bool on) {
+        if (!IsPhone() || c.mount.size() < 1 || !iswalpha(c.mount[0])) return;
+        std::wstring key = std::wstring(L"Software\\Classes\\Applications\\Explorer.exe\\Drives\\") + (wchar_t)towupper(c.mount[0]);
+        if (on) {
+            wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
+            std::wstring v = std::wstring(exe) + L",-301";
+            HKEY k;
+            if (RegCreateKeyExW(HKEY_CURRENT_USER, (key + L"\\DefaultIcon").c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
+                RegSetValueExW(k, nullptr, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
+                RegCloseKey(k);
+            }
+        } else RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
+        SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
+    }
     void SetExplorerLabel(const std::wstring& share) {
         std::wstring key = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MountPoints2\\##mydrive#" + share;
         HKEY k;
@@ -900,6 +917,7 @@ bool WebDrive::Impl::Mount(std::string* err) {
         std::wstring pre = L"\\mydrive\\" + share;
         wcsncpy_s(vp.Prefix, pre.c_str(), _TRUNCATE);
         SetExplorerLabel(share);
+        DriveIcon(true);
     }
     FSP_FILE_SYSTEM* f = nullptr;
     NTSTATUS s = FspFileSystemCreate((PWSTR)(letter ? L"" FSP_FSCTL_NET_DEVICE_NAME : L"" FSP_FSCTL_DISK_DEVICE_NAME), &vp, &g_iface, &f);
@@ -930,6 +948,7 @@ void WebDrive::Stop() {
     SetEvent(d_->wake);
     if (d_->th.joinable()) d_->th.join();
     d_->Unmount();               // 열린 파일이 닫히며 남은 것은 올림 (Close → Release)
+    d_->DriveIcon(false);
     d_->RetryPending();          // 그래도 못 올린 것 한 번 더
 }
 

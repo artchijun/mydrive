@@ -1191,7 +1191,20 @@ static void PhonesTick() {
     std::thread([server, token] {
         Http http(server, token);
         Resp r = http.Req(L"GET", "/v1/phones", {}, nullptr, 10);
-        auto* s = new std::string(r.ok() ? r.body : "");
+        json out = {{"phones", nullptr}, {"sess", json::object()}};
+        json ph = r.ok() ? json::parse(r.body, nullptr, false) : json();
+        if (ph.is_array()) {
+            out["phones"] = ph;
+            // 켜진 휴대폰마다 이번에 켠 '회차'(바로 연결 열쇠 — 휴대폰에서 켤 때마다 새로 만듦)를 물어봄
+            //   NAS 는 휴대폰을 끄고 90초 안에 다시 켜면 계속 켜져 있던 것으로 보므로, 끄고 켠 것을 이것으로 알아냄
+            for (auto& x : ph) if (x.value("online", false)) {
+                std::string n = x.value("name", std::string());
+                Resp l = http.Req(L"GET", "/v1/list", {{"root", "~phone:" + n}, {"path", ""}}, nullptr, 10);
+                json lj = l.ok() ? json::parse(l.body, nullptr, false) : json();
+                if (lj.is_object() && lj.contains("direct") && lj["direct"].is_object()) out["sess"][n] = lj["direct"].value("key", std::string());
+            }
+        }
+        auto* s = new std::string(ph.is_array() ? out.dump() : "");
         if (!PostMessageW(g_main, WM_APP_PHONES, 0, (LPARAM)s)) delete s;
     }).detach();
 }
@@ -1229,15 +1242,24 @@ static void DetachPhone(const std::string& name) {
 static void ConnectPhone(const std::string& name) { AttachPhone(name); Popup_Show(3); }
 // 휴대폰에서 'PC 에서 이 휴대폰 열기'를 켜면 저절로 붙이고, 끄면 저절로 뗌
 //   PC 에서 [연결 끊기]로 떼어 둔 것은 켜져 있는 동안 다시 붙이지 않음 — 휴대폰에서 끄고 다시 켜면 다시 붙음
+static std::map<std::string, std::string> g_phoneSess;   // 휴대폰마다 지난번 회차 (바로 연결 열쇠)
 static void OnPhones(const std::string& body) {
     g_phonesAsking = false;
-    json j = json::parse(body, nullptr, false);
-    if (!j.is_array()) return;
+    json all = json::parse(body, nullptr, false);
+    if (!all.is_object() || !all["phones"].is_array()) return;
+    json& j = all["phones"];
     std::set<std::string> on;
     for (auto& x : j) if (x.value("online", false)) { std::string n = x.value("name", std::string()); if (!n.empty()) on.insert(n); }
     for (auto& n : on) {
-        bool fresh = !g_phonesOn.count(n);   // 새로 켜짐 (앱을 막 켰을 때 켜져 있던 것도)
+        std::string ss = all["sess"].value(n, std::string()), &prev = g_phoneSess[n];
+        bool again = !ss.empty() && !prev.empty() && ss != prev;   // 끄고 금방 다시 켬
+        bool fresh = !g_phonesOn.count(n) || again;                 // 새로 켜짐 (앱을 막 켰을 때 켜져 있던 것도)
+        if (!ss.empty()) prev = ss;
         int i = PhoneConn(n);
+        if (fresh && i >= 0 && WebRunning(g_cfg.conns[i].name)) {   // 이미 붙어 있음: 켜졌다고만 알림
+            if (!g_phonesFirst) TrayBalloon(L"Mydrive · 휴대폰 '" + W(n) + L"' 켜짐", WebMount(g_cfg.conns[i]) + L" 드라이브에서 열 수 있습니다. 눌러서 열기", NIIF_INFO, WebMount(g_cfg.conns[i]) + L"\\");
+            continue;
+        }
         if (fresh || (i >= 0 && !g_cfg.conns[i].off)) AttachPhone(n);
     }
     for (auto& n : g_phonesOn) if (!on.count(n)) DetachPhone(n);
