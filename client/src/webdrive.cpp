@@ -16,6 +16,8 @@
 #include <set>
 #include <vector>
 #include <thread>
+#include <memory>
+#include <mutex>
 #include <condition_variable>
 #include <algorithm>
 #pragma comment(lib, "advapi32.lib")
@@ -97,6 +99,9 @@ struct WebDrive::Impl {
     WebDriveCfg c;
     WebDrive* owner;
     Http http, poll, up;
+    // 휴대폰과 같은 와이파이: 휴대폰이 맨 위 목록에 실어 보낸 주소(direct)로 NAS 를 거치지 않고 바로 주고받음
+    std::mutex dmu; std::shared_ptr<Http> dHttp, dUp; std::string dAddr;
+    std::atomic<bool> direct{false}; std::atomic<uint64_t> directRetry{0};
     FSP_FILE_SYSTEM* fs = nullptr;
     std::atomic<bool> stop{false}, mounted{false}, online{false}, loaded{false};
     std::atomic<int> uploading{0};
@@ -126,6 +131,35 @@ struct WebDrive::Impl {
     void Ev(const char* k, const std::string& p, const std::string& x = "") {
         LOG("[%s · 웹드라이브] %s  %s%s", c.name.c_str(), k, p.c_str(), x.empty() ? "" : ("  (" + x + ")").c_str());
         if (owner->onEvent) owner->onEvent(k, p, x);
+    }
+    // 휴대폰이면 바로 닿는 길을 먼저, 끊기면 NAS 중계로 (그 뒤 1분 동안은 중계만)
+    template <class F> Resp Via(F f, bool upload = false) {
+        if (IsPhone() && direct) {
+            std::shared_ptr<Http> h;
+            { std::lock_guard<std::mutex> g(dmu); h = upload ? dUp : dHttp; }
+            if (h) {
+                Resp r = f(*h);
+                if (r.status != 0 || stop) return r;
+                direct = false; directRetry = GetTickCount64() + 60000;
+                Ev("📶 휴대폰과 바로 연결 끊김 → NAS 거쳐서", dAddr, r.error);
+            }
+        }
+        return f(upload ? up : http);
+    }
+    // 맨 위 목록의 direct {addr, key}: 처음 보거나 다시 해 볼 때가 되면 닿는지 확인하고 바로 연결로 바꿈
+    void TryDirect(const json& d) {
+        if (!d.is_object()) return;
+        std::string addr = d.value("addr", std::string()), key = d.value("key", std::string());
+        if (addr.empty() || key.empty()) return;
+        if (direct && addr == dAddr) return;
+        if (!direct && addr == dAddr && GetTickCount64() < directRetry) return;
+        auto h = std::make_shared<Http>(W("http://" + addr), key);
+        Resp r = h->Req(L"GET", "/v1/ping", {}, nullptr, 3);
+        { std::lock_guard<std::mutex> g(dmu); dAddr = addr; }
+        if (!r.ok()) { direct = false; directRetry = GetTickCount64() + 60000; return; }
+        { std::lock_guard<std::mutex> g(dmu); dHttp = h; dUp = std::make_shared<Http>(W("http://" + addr), key); }
+        direct = true;
+        Ev("📶 휴대폰과 바로 연결 (같은 와이파이)", addr);
     }
     static NTSTATUS NetErr(const Resp& r) {
         if (r.status == 404) return STATUS_OBJECT_NAME_NOT_FOUND;
@@ -202,10 +236,11 @@ struct WebDrive::Impl {
 
     // ---------- 웹 폴더: 폴더 하나의 목록 받기 ----------
     bool LoadDir(const std::string& dir) {
-        Resp r = http.Req(L"GET", "/v1/list", {{"root", c.name}, {"path", dir}}, nullptr, 60);
+        Resp r = Via([&](Http& h) { return h.Req(L"GET", "/v1/list", {{"root", c.name}, {"path", dir}}, nullptr, 60); });
         if (!r.ok()) { if (r.status == 0) online = false; return false; }
         json j = json::parse(r.body, nullptr, false);
         if (j.is_discarded() || !j["entries"].is_array()) return false;
+        if (IsPhone() && dir.empty() && j.contains("direct")) TryDirect(j["direct"]);
         online = true;
         std::vector<std::pair<std::string, Ent>> es;
         for (auto& x : j["entries"]) {
@@ -309,7 +344,7 @@ struct WebDrive::Impl {
         if (!needContent || fo.isNew || fo.size == 0) return NewTmp(fo, true) ? STATUS_SUCCESS : FspNtStatusFromWin32(GetLastError());
         wchar_t n[64]; swprintf(n, 64, L"\\wd-%u-%llu.tmp", GetCurrentProcessId(), (unsigned long long)++tmpSeq);
         std::wstring path = c.cacheDir + n;
-        Resp r = http.Download("/v1/file", {{"root", c.name}, {"path", fo.path}}, path);
+        Resp r = Via([&](Http& h) { return h.Download("/v1/file", {{"root", c.name}, {"path", fo.path}}, path); });
         if (!r.ok()) { Ev("받기 실패", fo.path, "고치려고 받는 중 — " + (r.error.empty() ? std::to_string(r.status) : r.error)); return NetErr(r); }
         SetFileAttributesW(path.c_str(), FILE_ATTRIBUTE_TEMPORARY);
         fo.tmpPath = path;
@@ -327,7 +362,7 @@ struct WebDrive::Impl {
         if (!fo.dirty || fo.deleted || fo.tmp == INVALID_HANDLE_VALUE) return true;
         FlushFileBuffers(fo.tmp);
         uploading++;
-        Resp r = up.Upload("/v1/file", {{"root", c.name}, {"path", fo.path}, {"mtime", std::to_string(fo.mtime)}}, fo.tmpPath);
+        Resp r = Via([&](Http& h) { return h.Upload("/v1/file", {{"root", c.name}, {"path", fo.path}, {"mtime", std::to_string(fo.mtime)}}, fo.tmpPath); }, true);
         uploading--;
         if (!r.ok()) { Ev("올리기 실패", fo.path, (r.error.empty() ? std::to_string(r.status) : r.error) + " · 잠시 뒤 다시"); return false; }
         json j = json::parse(r.body, nullptr, false);
@@ -541,7 +576,7 @@ static NTSTATUS Create(FSP_FILE_SYSTEM* fs, PWSTR fn, UINT32 co, UINT32, UINT32,
     bool dir = (co & FILE_DIRECTORY_FILE) != 0;
     Ent e; e.d = dir; e.m = NowNs();
     if (dir) {
-        Resp r = d->http.Req(L"POST", "/v1/mkdir", {{"root", d->c.name}, {"path", p}});
+        Resp r = d->Via([&](Http& h) { return h.Req(L"POST", "/v1/mkdir", {{"root", d->c.name}, {"path", p}}); });
         if (!r.ok()) return Impl_NetErr(r);
         json j = json::parse(r.body, nullptr, false);
         if (!j.is_discarded()) e = FromJ(j);
@@ -588,7 +623,7 @@ static VOID Cleanup(FSP_FILE_SYSTEM* fs, PVOID ctx, PWSTR, ULONG flags) {
     if (flags & FspCleanupDelete) {
         std::lock_guard<std::mutex> g(fo->m);
         if (!fo->isNew) {
-            Resp r = d->http.Req(L"DELETE", "/v1/file", {{"root", d->c.name}, {"path", fo->path}});
+            Resp r = d->Via([&](Http& h) { return h.Req(L"DELETE", "/v1/file", {{"root", d->c.name}, {"path", fo->path}}); });
             if (!r.ok() && r.status != 404) { d->Ev("지우기 실패", fo->path, r.error.empty() ? std::to_string(r.status) : r.error); return; }
             d->Ev("✕ NAS 휴지통으로", fo->path);
         }
@@ -628,7 +663,7 @@ static NTSTATUS Read(FSP_FILE_SYSTEM* fs, PVOID ctx, PVOID buf, UINT64 off, ULON
     fo->chunk = (int64_t)off == fo->nextOff ? std::min<int64_t>(fo->chunk * 2, 16 << 20) : (1 << 20);   // 차례로 읽으면 크게
     int64_t n = std::min<int64_t>(fo->size - (int64_t)off, std::max<int64_t>(want, fo->chunk));
     std::string data;
-    Resp r = d->http.Range("/v1/file", {{"root", d->c.name}, {"path", fo->path}}, (int64_t)off, n, data);
+    Resp r = d->Via([&](Http& h) { return h.Range("/v1/file", {{"root", d->c.name}, {"path", fo->path}}, (int64_t)off, n, data); });
     if (!r.ok() || (int64_t)data.size() < want) {
         if (r.ok()) return STATUS_END_OF_FILE;   // 그사이 NAS 에서 줄어듦
         d->Ev("읽기 실패", fo->path, r.error.empty() ? std::to_string(r.status) : r.error);
@@ -726,13 +761,13 @@ static NTSTATUS Rename(FSP_FILE_SYSTEM* fs, PVOID ctx, PWSTR, PWSTR newFn, BOOLE
     if (dst == src) return STATUS_SUCCESS;
     if (Hidden(dst)) return STATUS_OBJECT_NAME_INVALID;
     if (!exists.empty()) {   // 덮어쓰기 (예: 오피스가 임시 파일을 원래 이름으로 바꿀 때)
-        Resp r = d->http.Req(L"DELETE", "/v1/file", {{"root", d->c.name}, {"path", exists}});
+        Resp r = d->Via([&](Http& h) { return h.Req(L"DELETE", "/v1/file", {{"root", d->c.name}, {"path", exists}}); });
         if (!r.ok() && r.status != 404) return Impl_NetErr(r);
         d->Del(exists);
     }
     bool isNew; { std::lock_guard<std::mutex> g(fo->m); isNew = fo->isNew; }
     if (!isNew) {
-        Resp r = d->http.Req(L"POST", "/v1/move", {{"root", d->c.name}, {"from", src}, {"to", dst}}, nullptr, 900);
+        Resp r = d->Via([&](Http& h) { return h.Req(L"POST", "/v1/move", {{"root", d->c.name}, {"from", src}, {"to", dst}}, nullptr, 900); });
         if (!r.ok()) { d->Ev("이름 바꾸기 실패", src, r.error.empty() ? std::to_string(r.status) : r.error); return Impl_NetErr(r); }
     }
     d->MoveTree(src, dst);

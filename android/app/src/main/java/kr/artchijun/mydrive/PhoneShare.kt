@@ -14,14 +14,26 @@ import org.json.JSONObject
 import java.io.File
 import java.io.IOException
 import java.io.RandomAccessFile
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.InputStream
+import java.io.OutputStream
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
 import java.net.URLDecoder
+import java.net.URLEncoder
 
 /**
  * PC 에서 이 휴대폰 열기: 켜 두는 동안 NAS 에 늘 물어보고(긴 기다림), PC Mydrive 가 보낸 요청(목록·받기·올리기·지우기·만들기·옮기기)을
  *   이 휴대폰 저장소에서 처리해 돌려줌. NAS 가 중간에서 이어 줌 (server/phonerelay.go) → 같은 와이파이든 밖이든 NAS 에만 닿으면 됨.
  *   PC 에서는 웹드라이브(예: P:)로 붙음. 켜져 있는 동안 알림이 떠 있음 (끄기 단추).
+ *   같은 와이파이면 더 빠르게: 휴대폰이 작은 HTTP 서버를 열고, 폴더 맨 위 목록에 그 주소·열쇠(direct)를 실어 보냄.
+ *   PC 가 그 주소에 닿으면 NAS 를 거치지 않고 휴대폰과 바로 주고받음 (닿지 않으면 NAS 중계 그대로).
  */
 class PhoneShareService : Service() {
     companion object {
@@ -43,6 +55,9 @@ class PhoneShareService : Service() {
     private lateinit var fs: Fs
     private lateinit var root: File
     @Volatile private var server: String? = null
+    // 같은 와이파이에서 PC 와 바로 주고받기
+    @Volatile private var local: ServerSocket? = null
+    private val key: String = java.util.UUID.randomUUID().toString().replace("-", "") + java.util.UUID.randomUUID().toString().replace("-", "")
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -59,11 +74,17 @@ class PhoneShareService : Service() {
         if (!running) {
             running = true; stopping = false
             repeat(3) { n -> workers += Thread({ loop(n) }, "phoneshare-$n").apply { start() } }   // 동시에 3가지 요청까지
+            workers += Thread({ localMain() }, "phoneshare-local").apply { start() }
         }
         return START_STICKY
     }
 
-    override fun onDestroy() { stopping = true; running = false; status = ""; workers.forEach { it.interrupt() }; workers.clear(); super.onDestroy() }
+    override fun onDestroy() {
+        stopping = true; running = false; status = ""
+        try { local?.close() } catch (_: Exception) {}
+        local = null
+        workers.forEach { it.interrupt() }; workers.clear(); super.onDestroy()
+    }
 
     private fun note(text: String): Notification {
         val open = PendingIntent.getActivity(this, 0, Intent(this, SettingsActivity::class.java), PendingIntent.FLAG_IMMUTABLE)
@@ -129,7 +150,11 @@ class PhoneShareService : Service() {
 
     private fun handle(j: JSONObject) {
         val id = j.getString("id")
-        val r = try { work(j) } catch (e: Exception) { err(500, e.message ?: e.javaClass.simpleName) }
+        val body: (OutputStream) -> Unit = { out ->   // PC 가 보낸 본문은 NAS 에서 받아 옴
+            val c = open("GET", "/v1/phone/body?id=$id", 30 * 60_000)
+            try { c.inputStream.use { it.copyTo(out, 256 * 1024) } } finally { c.disconnect() }
+        }
+        val r = try { work(j, body) } catch (e: Exception) { err(500, e.message ?: e.javaClass.simpleName) }
         // 답 보내기 (본문은 그대로 흘려보냄)
         val c = open("POST", "/v1/phone/reply?id=$id", 30 * 60_000)
         c.doOutput = true
@@ -140,17 +165,122 @@ class PhoneShareService : Service() {
         val n = r.body?.size?.toLong() ?: r.len
         c.setRequestProperty("X-Length", n.toString())
         c.setFixedLengthStreamingMode(n)
-        c.outputStream.use { o ->
-            if (r.body != null) o.write(r.body)
-            else if (r.file != null) RandomAccessFile(r.file, "r").use { f ->
-                f.seek(r.off); val buf = ByteArray(256 * 1024); var left = r.len
-                while (left > 0) { val k = f.read(buf, 0, minOf(buf.size.toLong(), left).toInt()); if (k < 0) break; o.write(buf, 0, k); left -= k }
-            }
-        }
+        c.outputStream.use { o -> writeBody(r, o) }
         c.responseCode; c.disconnect()
     }
+    private fun writeBody(r: Reply, o: OutputStream) {
+        if (r.body != null) o.write(r.body)
+        else if (r.file != null) RandomAccessFile(r.file, "r").use { f ->
+            f.seek(r.off); val buf = ByteArray(256 * 1024); var left = r.len
+            while (left > 0) { val k = f.read(buf, 0, minOf(buf.size.toLong(), left).toInt()); if (k < 0) break; o.write(buf, 0, k); left -= k }
+        }
+    }
 
-    private fun work(j: JSONObject): Reply {
+    // ---------- 같은 와이파이: PC 와 바로 ----------
+    /** 와이파이(사설망) IPv4 주소 — 없으면 null (휴대폰 데이터만 쓰는 중) */
+    private fun lanIp(): String? = try {
+        NetworkInterface.getNetworkInterfaces().toList().filter { it.isUp && !it.isLoopback && !it.isVirtual }
+            .sortedBy { if (it.name.startsWith("wlan")) 0 else if (it.name.startsWith("rmnet") || it.name.startsWith("ccmni")) 2 else 1 }
+            .flatMap { it.inetAddresses.toList() }.firstOrNull { it is Inet4Address && it.isSiteLocalAddress }?.hostAddress
+    } catch (e: Exception) { null }
+    private fun direct(): JSONObject? {
+        val s = local ?: return null
+        val ip = lanIp() ?: return null
+        return JSONObject().put("addr", "$ip:${s.localPort}").put("key", key)
+    }
+    private fun localMain() {
+        while (!stopping) {
+            try {
+                val s = ServerSocket(); s.reuseAddress = true; s.bind(InetSocketAddress(0)); local = s
+                while (!stopping) { val k = s.accept(); Thread({ serveConn(k) }, "phoneshare-conn").apply { isDaemon = true; start() } }
+            } catch (e: Exception) {
+                if (stopping) break
+                try { Thread.sleep(5_000) } catch (x: InterruptedException) { break }
+            } finally { try { local?.close() } catch (_: Exception) {}; local = null }
+        }
+    }
+    private fun readLine(inp: InputStream): String? {
+        val sb = StringBuilder()
+        while (true) {
+            val b = inp.read()
+            if (b < 0) return if (sb.isEmpty()) null else sb.toString()
+            if (b == '\n'.code) return sb.toString().trimEnd('\r')
+            sb.append(b.toChar())
+            if (sb.length > 16384) throw IOException("머리글이 너무 김")
+        }
+    }
+    /** 본문 길이만큼만 읽는 흐름 */
+    private class Limited(val inp: InputStream, var left: Long) : InputStream() {
+        override fun read(): Int { if (left <= 0) return -1; val b = inp.read(); if (b >= 0) left--; return b }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (left <= 0) return -1
+            val k = inp.read(b, off, minOf(len.toLong(), left).toInt()); if (k > 0) left -= k; return k
+        }
+    }
+    /** chunked 본문 */
+    private inner class Chunked(val inp: InputStream) : InputStream() {
+        var left = 0L; var end = false
+        private fun next(): Boolean {
+            if (end) return false
+            if (left == 0L) {
+                var l = readLine(inp) ?: return false.also { end = true }
+                if (l.isEmpty()) l = readLine(inp) ?: return false.also { end = true }
+                left = l.substringBefore(';').trim().toLong(16)
+                if (left == 0L) { while (true) { val t = readLine(inp) ?: break; if (t.isEmpty()) break }; end = true; return false }
+            }
+            return true
+        }
+        override fun read(): Int { if (!next()) return -1; val b = inp.read(); if (b >= 0) left--; return b }
+        override fun read(b: ByteArray, off: Int, len: Int): Int {
+            if (!next()) return -1
+            val k = inp.read(b, off, minOf(len.toLong(), left).toInt()); if (k > 0) left -= k; return k
+        }
+    }
+    private fun serveConn(sock: Socket) {
+        try {
+            sock.soTimeout = 120_000; sock.tcpNoDelay = true
+            val inp = BufferedInputStream(sock.getInputStream(), 64 * 1024)
+            val out = BufferedOutputStream(sock.getOutputStream(), 256 * 1024)
+            while (!stopping) {
+                val line = readLine(inp) ?: break
+                if (line.isEmpty()) continue
+                val parts = line.split(' ')
+                if (parts.size < 2) break
+                val method = parts[0]; val target = parts[1]
+                val h = HashMap<String, String>()
+                while (true) { val l = readLine(inp) ?: break; if (l.isEmpty()) break; val i = l.indexOf(':'); if (i > 0) h[l.substring(0, i).trim().lowercase()] = l.substring(i + 1).trim() }
+                val len = h["content-length"]?.toLongOrNull()
+                val bodyIn: InputStream = when {
+                    h["transfer-encoding"]?.contains("chunked", true) == true -> Chunked(inp)
+                    len != null -> Limited(inp, len)
+                    else -> Limited(inp, 0)
+                }
+                val path = target.substringBefore('?'); var query = target.substringAfter('?', "")
+                h["range"]?.let { query += "&_range=" + URLEncoder.encode(it, "UTF-8") }
+                val r = try {
+                    when {
+                        h["authorization"] != "Bearer $key" -> err(401, "열쇠가 맞지 않음")
+                        path == "/v1/ping" -> json(JSONObject().put("ok", true).put("phone", name(this)))
+                        else -> work(JSONObject().put("id", "d" + System.nanoTime()).put("method", method).put("path", path).put("query", query)) { o -> bodyIn.copyTo(o, 256 * 1024) }
+                    }
+                } catch (e: Exception) { err(500, e.message ?: e.javaClass.simpleName) }
+                val buf = ByteArray(64 * 1024); while (bodyIn.read(buf) >= 0) {}   // 읽지 않은 본문은 버림 (다음 요청을 위해)
+                val n = r.body?.size?.toLong() ?: r.len
+                val sb = StringBuilder("HTTP/1.1 ${r.status} ${if (r.status < 400) "OK" else "Error"}\r\n")
+                sb.append("Content-Type: ${r.type}\r\nContent-Length: $n\r\nConnection: keep-alive\r\n")
+                r.range?.let { sb.append("Content-Range: $it\r\n") }
+                r.entry?.let { sb.append("X-Mydrive-Entry: $it\r\n") }
+                sb.append("\r\n")
+                out.write(sb.toString().toByteArray())
+                writeBody(r, out); out.flush()
+                setStatus("켜짐 — PC 가 쓰는 중 (같은 와이파이로 바로)")
+                if (h["connection"].equals("close", true)) break
+            }
+        } catch (_: Exception) {
+        } finally { try { sock.close() } catch (_: Exception) {} }
+    }
+
+    private fun work(j: JSONObject, body: (OutputStream) -> Unit): Reply {
         val qs = q(j.optString("query"))
         val method = j.optString("method")
         when (j.optString("path")) {
@@ -162,7 +292,9 @@ class PhoneShareService : Service() {
                     if (f.name == Fs.TRASH_DIR) continue
                     es.put(entry(f, if (p.isEmpty()) f.name else "$p/${f.name}"))
                 }
-                return json(JSONObject().put("path", p).put("entries", es))
+                val o = JSONObject().put("path", p).put("entries", es)
+                if (p.isEmpty()) direct()?.let { o.put("direct", it) }   // 맨 위 목록에 바로 닿는 주소를 실어 보냄
+                return json(o)
             }
             "/v1/file" -> {
                 val p = rel(qs["path"]); val f = File(root, p)
@@ -184,9 +316,8 @@ class PhoneShareService : Service() {
                         if (p.isEmpty()) return err(400, "경로가 없음")
                         f.parentFile?.mkdirs()
                         val tmp = File(f.parentFile, ".mydrive-up-" + j.getString("id"))
-                        val c = open("GET", "/v1/phone/body?id=" + j.getString("id"), 30 * 60_000)
-                        try { c.inputStream.use { inp -> tmp.outputStream().use { inp.copyTo(it, 256 * 1024) } } }
-                        catch (e: Exception) { tmp.delete(); throw e } finally { c.disconnect() }
+                        try { tmp.outputStream().use { body(it) } }
+                        catch (e: Exception) { tmp.delete(); throw e }
                         if (f.exists() && !f.delete()) { tmp.delete(); return err(409, "바꿀 수 없음") }
                         if (!tmp.renameTo(f)) { tmp.delete(); return err(500, "저장하지 못함") }
                         qs["mtime"]?.toLongOrNull()?.takeIf { it > 0 }?.let { f.setLastModified(it / 1_000_000) }
