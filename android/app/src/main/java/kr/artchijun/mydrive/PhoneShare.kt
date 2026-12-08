@@ -298,14 +298,28 @@ class PhoneShareService : Service() {
             "/v1/list" -> {
                 val p = rel(qs["path"]); val d = File(root, p)
                 if (!d.isDirectory) return err(404, "그런 폴더가 없음")
-                val es = JSONArray()
-                for (f in d.listFiles() ?: emptyArray()) {
-                    if (f.name == Fs.TRASH_DIR) continue
-                    es.put(entry(f, if (p.isEmpty()) f.name else "$p/${f.name}"))
+                // 파일이 수만 개인 폴더(카메라)도 빨리: 파일마다 속성을 한 번만 읽고, JSON 은 글자로 바로 이어 붙임
+                val sb = StringBuilder(64 * 1024)
+                sb.append("{\"path\":").append(JSONObject.quote(p)).append(",\"entries\":[")
+                var first = true
+                java.nio.file.Files.newDirectoryStream(d.toPath()).use { ds ->
+                    for (pa in ds) {
+                        val n = pa.fileName.toString()
+                        if (n == Fs.TRASH_DIR) continue
+                        val a = try { java.nio.file.Files.readAttributes(pa, java.nio.file.attribute.BasicFileAttributes::class.java) } catch (e: Exception) { continue }
+                        if (!first) sb.append(',')
+                        first = false
+                        val dir = a.isDirectory
+                        sb.append("{\"p\":").append(JSONObject.quote(if (p.isEmpty()) n else "$p/$n"))
+                            .append(",\"d\":").append(dir).append(",\"s\":").append(if (dir) 0 else a.size())
+                            .append(",\"m\":").append(a.lastModifiedTime().toMillis() * 1_000_000)
+                            .append(",\"i\":").append(("${d.path}/$n").hashCode().toLong() and 0xffffffffL).append('}')
+                    }
                 }
-                val o = JSONObject().put("path", p).put("entries", es)
-                if (p.isEmpty()) direct()?.let { o.put("direct", it) }   // 맨 위 목록에 바로 닿는 주소를 실어 보냄
-                return json(o)
+                sb.append(']')
+                if (p.isEmpty()) direct()?.let { sb.append(",\"direct\":").append(it.toString()) }   // 맨 위 목록에 바로 닿는 주소를 실어 보냄
+                sb.append('}')
+                return Reply(200, body = sb.toString().toByteArray())
             }
             "/v1/file" -> {
                 val p = rel(qs["path"]); val f = File(root, p)
