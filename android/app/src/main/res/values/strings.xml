@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="sc_phoneshare">PC 에서 열기</string>
+    <string name="sc_phoneshare_long">PC 에서 이 휴대폰 열기 켜기·끄기</string>
+</resources>

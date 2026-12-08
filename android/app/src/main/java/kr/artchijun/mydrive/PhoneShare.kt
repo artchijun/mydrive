@@ -45,6 +45,16 @@ class PhoneShareService : Service() {
             private set
         fun start(ctx: Context) { Prefs(ctx).putBool("phoneShare", true); ctx.startForegroundService(Intent(ctx, PhoneShareService::class.java)) }
         fun stop(ctx: Context) { Prefs(ctx).putBool("phoneShare", false); ctx.stopService(Intent(ctx, PhoneShareService::class.java)) }
+        /** 켜져 있으면 끄고, 꺼져 있으면 켬 (홈·왼쪽 메뉴·빠른 설정 타일·앱 아이콘 길게 누르기에서 같이 씀). 켰으면 true */
+        fun toggle(ctx: Context): Boolean {
+            if (running) { stop(ctx); return false }
+            if (!Prefs(ctx).paired) { android.widget.Toast.makeText(ctx, "먼저 NAS 에 연결해 주세요 (설정 → 연결)", android.widget.Toast.LENGTH_LONG).show(); return false }
+            start(ctx); return true
+        }
+        /** 한 줄 요약: 켜짐/꺼짐 */
+        fun summary(): String = if (running) "켜짐 — PC 에서 이 휴대폰을 열 수 있음" else "꺼짐 — 누르면 켬"
+        /** 빠른 설정 타일 다시 그리기 */
+        fun refreshTile(ctx: Context) { try { android.service.quicksettings.TileService.requestListeningState(ctx, android.content.ComponentName(ctx, PhoneShareTile::class.java)) } catch (_: Exception) {} }
         /** NAS 가 받아 주는 휴대폰 이름 (글자·숫자·공백·_·-·.) */
         fun name(ctx: Context): String = Prefs(ctx).str("phoneName", android.os.Build.MODEL ?: "휴대폰").replace(Regex("[^\\p{L}\\p{N}_ .-]"), "_").trim().take(40).ifEmpty { "휴대폰" }
     }
@@ -73,6 +83,7 @@ class PhoneShareService : Service() {
         startForeground(ID, note("NAS 에 연결하는 중…"), ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC)
         if (!running) {
             running = true; stopping = false
+            refreshTile(this)
             repeat(3) { n -> workers += Thread({ loop(n) }, "phoneshare-$n").apply { start() } }   // 동시에 3가지 요청까지
             workers += Thread({ localMain() }, "phoneshare-local").apply { start() }
         }
@@ -80,7 +91,7 @@ class PhoneShareService : Service() {
     }
 
     override fun onDestroy() {
-        stopping = true; running = false; status = ""
+        stopping = true; running = false; status = ""; refreshTile(this)
         try { local?.close() } catch (_: Exception) {}
         local = null
         workers.forEach { it.interrupt() }; workers.clear(); super.onDestroy()

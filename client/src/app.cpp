@@ -10,6 +10,7 @@
 #include <deque>
 #include <memory>
 #include <algorithm>
+#include <set>
 #include <cstdarg>
 #pragma comment(lib, "comctl32.lib")
 #pragma comment(lib, "shlwapi.lib")
@@ -462,12 +463,13 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_APP_UPDATE: OnUpdate((UpdResult*)lp); return 0;
     case WM_TIMER:
         if (wp == 2) { KillTimer(h, 2); PromoteTray(); return 0; }
-        if (wp == 3) { CheckServer(); return 0; }
+        if (wp == 3) { CheckServer(); PhonesTick(); return 0; }
         if (wp == 4) { UpdateTick(); return 0; }
         if (wp == 77) { KillTimer(h, 77); MoveToBatch(); return 0; }   // tools.inc: 다른 동기화 작업으로 옮기기
         Tick();
         return 0;
     case WM_APP_EVENT: DrainEvents(); return 0;
+    case WM_APP_PHONES: { auto* s = (std::string*)lp; OnPhones(*s); delete s; return 0; }
     case WM_APP_SHOW: Popup_Show(); return 0;
     case WM_APP_QUIT: DestroyWindow(h); return 0;
     case WM_APP_TRAY:
@@ -475,7 +477,8 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         case NIN_SELECT: case NIN_KEYSELECT: Popup_Toggle(); break;
         case WM_CONTEXTMENU: TrayMenu(); break;
         case NIN_BALLOONUSERCLICK:
-            if (!g_balloonReveal.empty()) { RevealInExplorer(g_balloonReveal); g_balloonReveal.clear(); }
+            if (!g_balloonPhone.empty()) { std::string n = g_balloonPhone; g_balloonPhone.clear(); ConnectPhone(n); }
+            else if (!g_balloonReveal.empty()) { RevealInExplorer(g_balloonReveal); g_balloonReveal.clear(); }
             else Popup_Show(g_icoState == T_STUCK ? 0 : -1);
             break;
         }

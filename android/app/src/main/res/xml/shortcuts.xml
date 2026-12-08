@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 앱 아이콘을 길게 누르면 보이는 바로 가기 -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="phoneshare" android:enabled="true" android:icon="@drawable/ic_stat"
+        android:shortcutShortLabel="@string/sc_phoneshare" android:shortcutLongLabel="@string/sc_phoneshare_long">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="kr.artchijun.mydrive"
+            android:targetClass="kr.artchijun.mydrive.PhoneShareToggleActivity" />
+    </shortcut>
+</shortcuts>
