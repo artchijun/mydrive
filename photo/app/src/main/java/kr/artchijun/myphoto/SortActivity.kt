@@ -65,6 +65,8 @@ class SortActivity : Activity() {
     private fun reload() {
         if (!canRead()) { build(); return }
         try { bg.execute {
+            val stale = try { Sort.dropStale(this) } catch (e: Throwable) { false }
+            if (stale) runOnUiThread { toast("나누는 기준이 바뀌어 예전 제안을 지웠습니다. 다시 살펴보세요") }
             val g = try { Sort.groups(this) } catch (e: Throwable) { emptyList() }
             val k = try { Sort.cameraCount(this) } catch (e: Throwable) { -1 }
             runOnUiThread { groups = g; camN = k; if (!isFinishing) build() }
@@ -178,7 +180,12 @@ class SortActivity : Activity() {
         for (g in groups) body.addView(groupCard(g))
         if (nSug > 0 && busy == null) {
             body.addView(ui.label(st.lastMsg, 12.5f, ui.sub).apply { setPadding(ui.dp(4), ui.dp(12), ui.dp(4), 0) })
-            body.addView(ui.button("다시 살펴보기", primary = false) { scan() }.apply { layoutParams = ui.lp(top = 10) })
+            body.addView(ui.row(
+                ui.button("다시 살펴보기", primary = false) { scan() }.apply { layoutParams = ui.lp(0, weight = 1f) },
+                ui.button("제안 모두 지우기", primary = false) {
+                    AlertDialog.Builder(this).setTitle("제안을 모두 지울까요?").setMessage("사진은 그대로 있습니다. 옮긴 사진 기록(되돌리기)과 '아니에요' 한 기록은 남습니다.")
+                        .setPositiveButton("지우기") { _, _ -> Sort.clearSuggest(this); reload() }.setNegativeButton("그만", null).show()
+                }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(8) } }).apply { layoutParams = ui.lp(top = 10) })
         }
 
         // 아래: 설정

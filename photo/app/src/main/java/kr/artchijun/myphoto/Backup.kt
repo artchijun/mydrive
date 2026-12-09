@@ -410,15 +410,32 @@ object Backup {
      *   - 기기 폴더("/<기기 폴더>/…") 아래에 있는 사진만 옮김. 서버의 다른 곳(직접 정리해 둔 폴더)에 있는 것은 건드리지 않음
      *   - 옮긴 뒤 그 폴더에 같은 이름·크기가 실제로 있는지 확인하고 나서야 기록을 고침. 세 번 해도 안 되면 그만둠 (서버 사진은 원래 자리에 그대로)
      */
-    private fun follow(ctx: Context, ph: Photos, ns: String, d: SQLiteDatabase, st: Settings, halt: () -> Boolean) {
+    /** 서버 위치 맞추기의 계획: 옮길 서버 폴더 → 장수, 서버에 두 군데 있어 그대로 둔 장수, 살펴본 장수 */
+    class Align(val moves: Map<String, Int>, val dup: Int, val checked: Int) { val total get() = moves.values.sum() }
+
+    /**
+     * 서버 위치 맞추기 — 백업된 휴대폰 사진마다 서버 사본(이름·크기로 찾음)의 자리를 휴대폰 자리와 견주어, 다르면 서버에서 옮김.
+     * dry = 옮기지 않고 계획만. 기기 폴더(/<기기 폴더>/…) 밖의 서버 사진과, 서버에 같은 사진이 두 군데 있는 것은 건드리지 않음.
+     */
+    fun align(ctx: Context, dry: Boolean, halt: () -> Boolean = { false }): Align {
+        val st = Settings(ctx)
+        if (st.root.isEmpty()) throw IllegalStateException("올릴 기기 폴더 이름을 먼저 정해 주세요")
+        if (!synchronized(runLock) { if (running) false else { running = true; true } }) throw IllegalStateException("백업하는 중입니다. 끝난 뒤에 해 주세요")
+        try {
+            scan(ctx)
+            return follow(ctx, Photos(ctx), Photos.TEAM, db(ctx), st, halt, all = true, dry = dry) ?: Align(emptyMap(), 0, 0)
+        } finally { running = false }
+    }
+
+    private fun follow(ctx: Context, ph: Photos, ns: String, d: SQLiteDatabase, st: Settings, halt: () -> Boolean, all: Boolean = false, dry: Boolean = false): Align? {
         class F(val key: Long, val video: Boolean, val rel: String, val name: String, val size: Long, val taken: Long, val tries: Int)
-        val rows = d.rawQuery("SELECT id, video, rel, name, size, taken, follow FROM media WHERE follow>0", null).use { c ->
+        val rows = d.rawQuery("SELECT id, video, rel, name, size, taken, follow FROM media WHERE " + (if (all) "state=$DONE" else "follow>0"), null).use { c ->
             List(c.count) { c.moveToNext(); F(c.getLong(0), c.getInt(1) == 1, c.getString(2) ?: "", c.getString(3) ?: "", c.getLong(4), c.getLong(5), c.getInt(6)) } }
-        if (rows.isEmpty()) return
-        fun clear(key: Long) = d.execSQL("UPDATE media SET follow=0 WHERE id=$key")
-        if (!st.followMoves || st.root.isEmpty()) { rows.forEach { clear(it.key) }; return }
+        if (rows.isEmpty()) return Align(emptyMap(), 0, 0)
+        fun clear(key: Long) { if (!dry) d.execSQL("UPDATE media SET follow=0 WHERE id=$key") }
+        if (!all && (!st.followMoves || st.root.isEmpty())) { rows.forEach { clear(it.key) }; return null }
         serverLists(ctx, halt)
-        if (halt()) return
+        if (halt()) return null
         val root = "/" + st.root + "/"
         class Job(val f: F, val srvId: Long, val from: Long)
         val jobs = HashMap<String, ArrayList<Job>>()   // 옮길 서버 폴더 경로 → 사진들
@@ -433,7 +450,12 @@ object Backup {
             }
             m
         }
+        // 옮길 곳에 같은 이름·크기가 이미 있으면 (서버에 두 군데) 옮기지 않음
+        val there = HashMap<String, HashMap<String, Long>?>()
+        fun namesAt(path: String) = there.getOrPut(path) { ph.folderByPath(ns, path, false)?.let { listNames(ph, ns, it) } }
+        var dup = 0
         for (f in rows) {
+            if (halt()) return null
             val p1 = Library.Phone(f.key, f.video, f.rel, f.name, f.size, f.taken)
             val m = Library.matchOnServer(ctx, p1, Library.BACKUP)
             if (m == null) { clear(f.key); continue }                      // 서버에 아직 없음 → 올릴 때 새 폴더로 올라감
@@ -442,10 +464,13 @@ object Backup {
             if (cur == want || !(cur + "/").startsWith(root)) { clear(f.key); continue }   // 이미 그 자리 · 기기 폴더 밖
             val srvId = if (m.server.id > 0) m.server.id else ids(m.server.folderId)[m.server.name.lowercase()]
             if (srvId == null) { clear(f.key); continue }
+            if (namesAt(want)?.get(f.name.lowercase()) == f.size) { dup++; clear(f.key); continue }
             jobs.getOrPut(want) { ArrayList() } += Job(f, srvId, m.server.folderId)
         }
+        val plan = Align(jobs.mapValues { it.value.size }, dup, rows.size)
+        if (dry) return plan
         for ((path, list) in jobs) {
-            if (halt()) return
+            if (halt()) return plan
             current = Progress(0, 0, "서버에서도 옮기는 중: ${path.substringAfterLast('/')}", 0, 0)
             try {
                 val fid = ph.folderByPath(ns, path, true)!!
@@ -472,9 +497,10 @@ object Backup {
             } catch (e: Exception) {
                 for (j in list) d.execSQL("UPDATE media SET follow=" + (if (j.f.tries >= 3) 0 else j.f.tries + 1) + " WHERE id=${j.f.key}")
                 log(ctx, "서버에서 옮기지 못함: $path — ${e.message ?: e.javaClass.simpleName} (서버에는 원래 자리에 그대로)")
-                if (e is IOException) return
+                if (e is IOException) return plan
             }
         }
+        return plan
     }
 
     private fun listNames(ph: Photos, ns: String, folderId: Long): HashMap<String, Long> {

@@ -125,6 +125,7 @@ class BackupActivity : Activity() {
             item("한번에 올리기", "${st.parallel}개씩 함께 올림 — 많을수록 빠르지만 와이파이·NAS 가 느리면 1~2개가 나음") { askParallel() },
             toggle("동영상도", "끄면 사진만 올림", st.videos) { b -> st.videos = b; rulesChanged() },
             toggle("연/월 폴더로 나누기", "…/Camera/2026/11 처럼 찍은 달마다 폴더", st.byMonth) { b -> st.byMonth = b; rulesChanged() },
+            item("서버 위치 맞추기", "백업된 사진의 서버 자리를 휴대폰 폴더와 같게 맞춥니다 (휴대폰에서 다른 폴더로 옮긴 사진 등). 먼저 무엇을 옮길지 보여 드리고, 누르셔야 옮깁니다") { align() },
             item("배터리 최적화 빼기", if (ignoringBattery()) "빠져 있음 — 배경에서도 끊기지 않음" else "권장 — 휴대폰이 배경 백업을 멈추지 않게") { askBattery() },
         ))
 
@@ -315,4 +316,33 @@ class BackupActivity : Activity() {
         try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
         catch (e: Exception) { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) }
     }
+
+    /** 서버 위치 맞추기: 먼저 계획을 보여 주고, [옮기기]를 눌러야 서버에서 옮김 */
+    private fun align() {
+        val wait = android.app.ProgressDialog(this).apply { setMessage("서버와 휴대폰의 사진 자리를 견주는 중… (처음에는 서버 목록을 읽느라 몇 분 걸릴 수 있음)"); setCancelable(false); show() }
+        Thread {
+            val r = try { Result.success(Backup.align(this, dry = true)) } catch (e: Exception) { Result.failure<Backup.Align>(e) }
+            runOnUiThread {
+                wait.dismiss()
+                if (isFinishing) return@runOnUiThread
+                val a = r.getOrElse { android.app.AlertDialog.Builder(this).setTitle("서버 위치 맞추기").setMessage("하지 못했습니다: ${it.message ?: it.javaClass.simpleName}").setPositiveButton("확인", null).show(); return@runOnUiThread }
+                val lines = a.moves.entries.sortedByDescending { it.value }.joinToString("\n") { "· " + it.key.removePrefix("/" + st.root + "/") + "  ←  " + "%,d".format(it.value) + "장" }
+                val msg = "백업된 사진 ${"%,d".format(a.checked)}장을 살폈습니다.\n\n" +
+                    (if (a.total == 0) "서버 자리가 휴대폰과 모두 같습니다." else "서버에서 이렇게 옮깁니다 (다시 올리지 않고 자리만 바꿈):\n$lines") +
+                    (if (a.dup > 0) "\n\n서버에 같은 사진이 이미 두 군데 있어 그대로 둔 것: ${"%,d".format(a.dup)}장" else "") +
+                    "\n\n${st.root} 폴더 밖의 서버 사진은 건드리지 않습니다. 서버에서 지우는 일은 하지 않습니다."
+                val b = android.app.AlertDialog.Builder(this).setTitle("서버 위치 맞추기").setMessage(msg)
+                if (a.total > 0) b.setPositiveButton("${"%,d".format(a.total)}장 옮기기") { _, _ -> alignRun() }.setNegativeButton("그만", null) else b.setPositiveButton("확인", null)
+                b.show()
+            }
+        }.start()
+    }
+    private fun alignRun() {
+        val wait = android.app.ProgressDialog(this).apply { setMessage("서버에서 옮기는 중…"); setCancelable(false); show() }
+        Thread {
+            val r = try { val a = Backup.align(this, dry = false); "서버 위치 맞추기를 마쳤습니다 (${"%,d".format(a.total)}장 옮기기 시도). 폴더마다 옮긴 장수는 아래 최근 기록에 있습니다" } catch (e: Exception) { "하지 못했습니다: ${e.message ?: e.javaClass.simpleName}" }
+            runOnUiThread { wait.dismiss(); if (!isFinishing) { android.widget.Toast.makeText(this, r, android.widget.Toast.LENGTH_LONG).show(); build() } }
+        }.start()
+    }
+
 }

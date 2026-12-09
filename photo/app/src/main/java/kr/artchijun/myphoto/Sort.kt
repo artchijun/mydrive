@@ -65,6 +65,10 @@ object Sort {
         var newFolders: Boolean get() = pf.bool("sort_new", false); set(v) = pf.putBool("sort_new", v)
         var auto: Boolean get() = pf.bool("sort_auto", false); set(v) = pf.putBool("sort_auto", v)
         var lastMsg: String get() = pf.str("sort_msg", ""); set(v) = pf.putStr("sort_msg", v)
+        /** 제안을 만들 때 쓴 기준 (기준이 바뀌면 예전 제안은 지움) */
+        var rulesSeen: String get() = pf.str("sort_rules_seen", ""); set(v) = pf.putStr("sort_rules_seen", v)
+        /** 지금 기준: 판(앱이 바뀌면 나누는 방식이 바뀌었을 수 있음) + 새 폴더 제안 여부 */
+        val rulesNow: String get() = "loc2|" + newFolders
         var lastRun: Long get() = pf.long("sort_last", 0); set(v) = pf.putLong("sort_last", v)
     }
 
@@ -296,7 +300,7 @@ object Sort {
             val noGps = open.count { it.lat.isNaN() || (it.lat == 0.0 && it.lon == 0.0) }
             val left = open.size - sug - moved
             val msg = (if (moved > 0) "옮김 ${moved}장 · " else "") + "제안 ${"%,d".format(sug)}장 (${plans.size}묶음) · 그대로 둔 사진 ${"%,d".format(left)}장 (위치 없음 ${"%,d".format(noGps)}장 포함)"
-            st.lastMsg = msg; st.lastRun = System.currentTimeMillis()
+            st.lastMsg = msg; st.lastRun = System.currentTimeMillis(); st.rulesSeen = st.rulesNow
             return Result(moved, sug, plans.size, noGps, left, msg)
         } catch (e: Throwable) {
             android.util.Log.e("Myphoto", "사진 정리", e)
@@ -328,6 +332,17 @@ object Sort {
     fun dismiss(ctx: Context, ids: Collection<Long>) {
         val d = db(ctx); for (part in ids.chunked(500)) d.execSQL("UPDATE s SET state=$NO, at=${System.currentTimeMillis()} WHERE id IN (${part.joinToString(",")})")
     }
+    /** 제안을 모두 지움 (옮긴 사진 기록·'아니에요' 기록은 그대로) */
+    fun clearSuggest(ctx: Context) { db(ctx).delete("s", "state=$SUGGEST", null); Settings(ctx).apply { lastMsg = ""; lastRun = 0 } }   // 처음 화면(살펴보기)으로
+    /** 기준이 바뀌었으면 예전 제안을 지움. 지웠으면 true */
+    fun dropStale(ctx: Context): Boolean {
+        val st = Settings(ctx)
+        if (st.rulesSeen == st.rulesNow) return false
+        val had = count(ctx, SUGGEST) > 0
+        clearSuggest(ctx); st.rulesSeen = st.rulesNow
+        return had
+    }
+
     /** '아니에요' 한 것을 모두 다시 제안 받을 수 있게 */
     fun forgetNo(ctx: Context) { db(ctx).delete("s", "state=$NO", null) }
 
