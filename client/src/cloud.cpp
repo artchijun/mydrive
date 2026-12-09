@@ -162,6 +162,16 @@ void NavHub(const std::vector<std::pair<std::wstring, std::wstring>>& pairs, con
     CreateDirectoryW(hubDir.c_str(), nullptr);
     // 'Mydrive' 폴더도 동기화 폴더로 등록 → 안의 작업 항목마다 상태 칸(체크/맞추는 중)이 보임
     bool hubOk = !pairs.empty() && Register(L"_hub", hubDir, L"Mydrive", icon);
+    if (!hubOk && !pairs.empty()) {
+        // 예전 등록의 흔적(클라우드 재분석 지점)이 폴더에 남아 있으면 Windows 가 0x80070001 로 거절함
+        // → 그 폴더를 옆으로 치우고 새 폴더로 다시 등록 (안에는 바로 가기뿐이라 다시 만들면 됨)
+        std::wstring old = hubDir + L".old-" + std::to_wstring(GetTickCount64());
+        if (MoveFileExW(hubDir.c_str(), old.c_str(), 0)) {
+            CreateDirectoryW(hubDir.c_str(), nullptr);
+            hubOk = Register(L"_hub", hubDir, L"Mydrive", icon);
+            LOG("탐색기 'Mydrive' 폴더를 새로 만들어 다시 등록: %s", hubOk ? "성공" : "실패");
+        }
+    }
     HidePerRootNav();
     for (auto& pr : pairs) MakeHubLink(hubDir + L"\\" + pr.first, Plain(pr.second));
     {
