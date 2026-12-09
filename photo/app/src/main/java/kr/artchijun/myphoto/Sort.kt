@@ -44,13 +44,28 @@ object Sort {
     /** 폴더마다 본보기로 삼는 사진 수 (최근 것부터) */
     private const val PER_FOLDER = 150
 
-    class Settings(ctx: Context) {
+    class Settings(private val ctx: Context) {
         private val pf = Prefs(ctx)
         var on: Boolean get() = pf.bool("sort_on", false); set(v) = pf.putBool("sort_on", v)
         /** 이때부터 휴대폰에 들어온 사진만 봄 (켠 때) */
         var since: Long get() = pf.long("sort_since", 0); set(v) = pf.putLong("sort_since", v)
         /** 배울 폴더들 (휴대폰 안 경로, 끝에 /) */
-        var folders: Set<String> get() = pf.str("sort_folders", "").split('\n').filter { it.isNotEmpty() }.toSet(); set(v) = pf.putStr("sort_folders", v.sorted().joinToString("\n"))
+        private fun set(k: String) = pf.str(k, "").split('\n').filter { it.isNotEmpty() }.toSet()
+        /**
+         * 배울 폴더들 (휴대폰 안 경로, 끝에 /) = 휴대폰의 사진 폴더 전부 − 뺀 폴더. 새로 생긴 폴더도 저절로 들어감.
+         * 따로 손대지 않았으면 앱이 만든 폴더(스크린샷·메신저 등)만 빠져 있음.
+         */
+        var folders: Set<String>
+            get() {
+                val phone = phoneFolders(ctx).map { it.first }
+                val off = if (pf.str("sort_off", "\u0000") == "\u0000") phone.filter { appFolder.containsMatchIn(Learn.leaf(it).lowercase()) }.toSet() else set("sort_off")
+                return (phone + set("sort_folders")).toSet() - off
+            }
+            set(v) {
+                val phone = phoneFolders(ctx).map { it.first }.toSet()
+                pf.putStr("sort_off", ((phone + set("sort_folders")) - v).sorted().joinToString("\n"))   // 뺀 폴더
+                pf.putStr("sort_folders", (v - phone).sorted().joinToString("\n"))                         // 아직 사진이 없는, 내가 만든 폴더
+            }
         /** 확실한 것은 묻지 않고 옮길지 (기본: 제안만) */
         var auto: Boolean get() = pf.bool("sort_auto", false); set(v) = pf.putBool("sort_auto", v)
         /** 얼마나 닮아야 제안할지: 0 까다롭게 · 1 보통 · 2 넉넉하게 */
@@ -107,12 +122,17 @@ object Sort {
         List(c.count) { c.moveToNext(); Learn.Example(c.getString(0), Learn.unpack(c.getBlob(1)), if (c.isNull(2)) Double.NaN else c.getDouble(2), if (c.isNull(3)) Double.NaN else c.getDouble(3), c.getLong(4)) }
     }
 
-    /** 휴대폰 안의 사진 폴더 (카메라 폴더와 그 밖의 DCIM·Pictures 아래) → 장수. 배울 폴더 고르기용 */
+    /** 앱이 만든 폴더 (따로 고르지 않으면 배우지 않음) */
+    val appFolder = Regex("screenshot|screen record|videocapture|video editor|facebook|instagram|kakaotalk|clipped|^gif$|nocrop|instafit|imaging edge|aliexpress|camscanner|^watch$|download|whatsapp|telegram|^line$")
+
+    @Volatile private var pfCache: Pair<Long, List<Pair<String, Int>>>? = null
+    /** 휴대폰 안의 사진 폴더 (카메라 폴더를 뺀 DCIM·Pictures 아래) → 장수. 사진 목록을 다 훑으므로 잠깐(20초) 적어 두고 씀 */
     fun phoneFolders(ctx: Context): List<Pair<String, Int>> {
+        pfCache?.let { if (System.currentTimeMillis() - it.first < 20_000) return it.second }
         val m = HashMap<String, Int>()
         ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { c ->
             while (c.moveToNext()) { val r = c.getString(0) ?: continue; if (r != Learn.WATCH && (r.startsWith("DCIM/") || r.startsWith("Pictures/"))) m[r] = (m[r] ?: 0) + 1 } }
-        return m.entries.sortedWith(compareBy({ !it.key.startsWith("DCIM/") }, { it.key.lowercase() })).map { it.key to it.value }
+        return m.entries.sortedWith(compareBy({ !it.key.startsWith("DCIM/") }, { it.key.lowercase() })).map { it.key to it.value }.also { pfCache = System.currentTimeMillis() to it }
     }
 
     // ---------- 사진 한 장 읽기: 모습(숫자 줄) · 곳 ----------
@@ -195,6 +215,7 @@ object Sort {
 
     /** 옮긴 뒤: 카메라 폴더를 백업하고 있었는데 옮긴 곳이 백업 폴더 밖이면 그 폴더도 백업에 넣음 (옮겼다고 백업에서 빠지지 않게) */
     private fun keepBackedUp(ctx: Context, to: String) {
+        pfCache = null
         val bk = Backup.Settings(ctx); val b = bk.buckets
         if (Learn.covered(b, Learn.WATCH) && !Learn.covered(b, to)) bk.buckets = b + to
     }
@@ -213,7 +234,7 @@ object Sort {
         val st = Settings(ctx)
         fun end(r: Result): Result { st.lastMsg = r.msg; st.lastRun = System.currentTimeMillis(); return r }
         if (!st.on && !force) return Result(0, 0, 0, 0, false, "꺼져 있음")
-        if (st.folders.isEmpty()) return end(Result(0, 0, 0, 0, false, "배울 폴더를 골라 주세요"))
+        if (st.folders.isEmpty()) return end(Result(0, 0, 0, 0, false, "배울 폴더가 없습니다 (DCIM 아래에 폴더를 만들어 사진을 넣어 주세요)"))
         synchronized(this) { if (running) return Result(0, 0, 0, 0, true, "이미 정리하는 중"); running = true }
         var moved = 0; var suggested = 0; var kept = 0; var failed = 0; var later = false; var fresh2000 = false
         val byFolder = LinkedHashMap<String, Int>()
