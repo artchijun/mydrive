@@ -73,6 +73,7 @@ class Glyph(private val kind: String, private val color: Int) : Drawable() {
             "image" -> { rr(3.5f, 5f, 20.5f, 19f, 2f); poly(3.5f, 16.5f, 9f, 11f, 13f, 15f, 15.5f, 12.5f, 20.5f, 17f); cv.drawCircle(15.5f, 8.8f, 1.6f, p) }
             "music" -> { ln(9f, 17f, 9f, 5.5f); poly(9f, 5.5f, 19f, 3.5f, 19f, 15f); cv.drawCircle(6.6f, 17f, 2.4f, f); cv.drawCircle(16.6f, 15f, 2.4f, f) }
             "film" -> { rr(4f, 3.5f, 20f, 20.5f, 1.5f); ln(8f, 3.5f, 8f, 20.5f); ln(16f, 3.5f, 16f, 20.5f); ln(8f, 12f, 16f, 12f); for (y in floatArrayOf(6.5f, 10f, 14f, 17.5f)) { ln(4.6f, y, 7.4f, y); ln(16.6f, y, 19.4f, y) } }
+            "tag" -> { poly(4f, 4.5f, 12f, 4.5f, 20f, 12.5f, 12.5f, 20f, 4f, 11.5f, close = true); cv.drawCircle(8.3f, 8.8f, 1.3f, f) }   // 꼬리표 (분류)
             "doc" -> { ln(5f, 6f, 19f, 6f); ln(5f, 10f, 17f, 10f); ln(5f, 14f, 19f, 14f); ln(5f, 18f, 13f, 18f) }
             "android" -> { cv.drawArc(RectF(6f, 6f, 18f, 17f), 180f, 180f, false, p); ln(6f, 11.5f, 18f, 11.5f); rr(6f, 13f, 18f, 20f, 1.5f); ln(8.5f, 6.8f, 7f, 4.5f); ln(15.5f, 6.8f, 17f, 4.5f); cv.drawCircle(9.6f, 9.3f, 0.9f, f); cv.drawCircle(14.4f, 9.3f, 0.9f, f) }
             "globe" -> { cv.drawCircle(12f, 12f, 8.5f, p); cv.drawOval(RectF(8.2f, 3.5f, 15.8f, 20.5f), p); ln(3.5f, 12f, 20.5f, 12f); ln(5f, 7.5f, 19f, 7.5f); ln(5f, 16.5f, 19f, 16.5f) }

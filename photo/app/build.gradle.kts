@@ -18,8 +18,10 @@ android {
         applicationId = "kr.artchijun.myphoto"
         minSdk = 29          // 안드로이드 10 이상
         targetSdk = 35
-        versionCode = 25
-        versionName = "0.2.23"
+        versionCode = 26
+        versionName = "0.3.0"
+        // 그림 인식 엔진은 기기 종류마다 따로 들어 있어 크다 → 요즘 휴대폰(64비트 ARM)용만 넣음 (앱 크기 46MB → 약 15MB)
+        ndk { abiFilters += "arm64-v8a" }
     }
     signingConfigs {
         if (ks.getProperty("storeFile") != null) create("release") {
@@ -48,6 +50,8 @@ android {
 }
 
 dependencies {
+    // 자동 분류: 휴대폰 안에서 도는 그림 인식 (모델을 앱에 넣음 — 약 6MB, 인터넷·구글 계정 없이 동작)
+    implementation("com.google.mlkit:image-labeling:17.0.9")
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.json:json:20240303")
 }

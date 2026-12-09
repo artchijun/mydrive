@@ -17,6 +17,7 @@ data class Group(val id: Long, val name: String, val count: Int, val coverUnit: 
  */
 class Photos(ctx: Context) {
     val syno = Syno(ctx)
+    private val app = ctx.applicationContext
 
     companion object {
         const val TEAM = "SYNO.FotoTeam"
@@ -189,6 +190,7 @@ class Photos(ctx: Context) {
 
     fun delete(ns: String, ids: List<Long>) {
         syno.call("$ns.Browse.Item", "delete", 7, mapOf("id" to JSONArray(ids)))
+        try { Tags.remove(app, ids) } catch (e: Exception) {}   // 자동 분류에서도 뺌
     }
 
     /** 개인 공간이 켜져 있나 (꺼져 있으면 공유 공간만 보여 줌) */

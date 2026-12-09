@@ -21,9 +21,9 @@ import android.widget.Toast
 import java.util.concurrent.Executors
 
 /**
- * 첫 화면: 아래 탭 [사진 · 폴더 · 인물 · 장소 · 백업]. 위 줄은 제목 + 설정.
+ * 첫 화면: 아래 탭 [사진 · 폴더 · 인물 · 장소 · 분류 · 백업]. 위 줄은 제목 + 설정.
  *   사진: 공유 공간 전체를 날짜별 격자로 (새것부터).  폴더: 시놀로지 포토의 폴더 그대로.
- *   인물·장소: 시놀로지가 묶어 둔 것.  사진을 길게 누르면 고르기 → 즐겨찾기·지우기
+ *   인물·장소: 시놀로지가 묶어 둔 것.  분류: 휴대폰이 사진을 종류로 나눈 것 (Tags).  사진을 길게 누르면 고르기 → 즐겨찾기·지우기
  *   사진 탭 위 칩 [♥ 즐겨찾기]: 즐겨찾기한 사진만 모아 봄
  */
 class MainActivity : Activity() {
@@ -39,9 +39,9 @@ class MainActivity : Activity() {
     private lateinit var tabBar: LinearLayout
     private var tab = 0
     /** 탭마다 화면 쌓기 (폴더 → 하위 폴더 → 사진) */
-    private val stacks = Array(4) { ArrayList<Pair<String, View>>() }
+    private val stacks = Array(5) { ArrayList<Pair<String, View>>() }
     private val ns = Photos.TEAM
-    private val tabs = listOf("image" to "사진", "folder" to "폴더", "person" to "인물", "place" to "장소", "backup" to "백업")
+    private val tabs = listOf("image" to "사진", "folder" to "폴더", "person" to "인물", "place" to "장소", "tag" to "분류", "backup" to "백업")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -94,13 +94,13 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {
         if (grid()?.selecting == true) { grid()?.clearSelection(); return }
-        if (tab < 4 && stacks[tab].size > 1) { back(); return }
+        if (tab < 5 && stacks[tab].size > 1) { back(); return }
         @Suppress("DEPRECATION") super.onBackPressed()
     }
 
     // ---------- 탭·화면 쌓기 ----------
     private fun select(i: Int) {
-        if (i == 4) { startActivity(Intent(this, BackupActivity::class.java)); return }
+        if (i == 5) { startActivity(Intent(this, BackupActivity::class.java)); return }
         tab = i
         for (k in 0 until tabBar.childCount) {
             val c = tabBar.getChildAt(k) as LinearLayout
@@ -112,7 +112,8 @@ class MainActivity : Activity() {
             0 -> "사진" to timelinePage()
             1 -> "폴더" to folderPage(1, "폴더")
             2 -> "인물" to personPage()
-            else -> "장소" to placePage()
+            3 -> "장소" to placePage()
+            else -> "분류" to classifyPage()
         }) else show()
     }
 
@@ -126,7 +127,7 @@ class MainActivity : Activity() {
         topBar.findViewWithTag<View>("back").visibility = if (stacks[tab].size > 1) View.VISIBLE else View.GONE
         onSel(grid()?.selected?.size ?: 0)
     }
-    private fun grid(): PhotoView? = if (tab < 4) stacks[tab].lastOrNull()?.second.let { (it as? PhotoView) ?: (it as? GridPage)?.grid } else null
+    private fun grid(): PhotoView? = if (tab < 5) stacks[tab].lastOrNull()?.second.let { (it as? PhotoView) ?: (it as? GridPage)?.grid } else null
     private fun refresh() {
         val top = stacks[tab].lastOrNull() ?: return
         (top.second as? GridPage)?.onRefresh?.invoke()   // 백업 상태도 다시 대조
@@ -411,6 +412,52 @@ class MainActivity : Activity() {
             }
         }
         return wrap
+    }
+
+    // ---------- 분류 (휴대폰이 종류로 나눈 것) ----------
+    /** 위: 분석 상태 줄 + [분석 시작 / 멈춤]. 아래: 종류마다 표지·장수 → 누르면 그 종류의 사진 */
+    private fun classifyPage(): View {
+        val status = ui.label("", 13f, ui.sub).apply { layoutParams = ui.lp(0, weight = 1f) }
+        val btn = ui.button("분석 시작", primary = false) {}.apply { textSize = 13f; minHeight = 0; minimumHeight = 0; setPadding(ui.dp(14), ui.dp(7), ui.dp(14), ui.dp(7)) }
+        val bar = ui.row(status, btn).apply { setPadding(ui.dp(16), ui.dp(8), ui.dp(12), ui.dp(8)); setBackgroundColor(ui.bg) }
+        val holder = FrameLayout(this)
+        var shown = -1   // 목록을 그렸을 때의 장수 (분석이 나아가면 다시 그림)
+        fun list() {
+            shown = Tags.progress.done
+            holder.removeAllViews()
+            holder.addView(groupPage({ Tags.groups(this).ifEmpty { throw IllegalStateException("아직 나눈 사진이 없습니다.\n위의 [분석 시작]을 누르면 사진을 종류별로 나눕니다.\n(사진은 휴대폰 밖으로 나가지 않습니다)") } }, false) { g ->
+                val kind = Classify.kinds[g.id.toInt()].id
+                push(g.name to photoGrid(true, emptyMap()) { off, lim -> Tags.items(this, kind, off, lim) })
+            }, FrameLayout.LayoutParams(-1, -1))
+        }
+        fun paint(p: Tags.Progress) {
+            btn.text = if (p.running) "멈춤" else if (p.done > 0) "새 사진 분석" else "분석 시작"
+            status.text = when {
+                p.error != null -> "분석이 멈췄습니다: ${p.error}"
+                p.running -> "분석하는 중  ${"%,d".format(p.done)} / ${"%,d".format(p.total)}장" + (if (p.total > 0) "  (${p.done * 100L / p.total}%)" else "")
+                p.done > 0 -> "${"%,d".format(p.done)}장을 종류별로 나눴습니다"
+                else -> "사진을 종류별로 자동으로 나눕니다"
+            }
+            // 처음 몇 장이 나오면 바로, 그 뒤로는 2000장마다, 끝나면 한 번 더 목록을 새로
+            if (!p.running || shown < 0 || p.done - shown >= (if (shown < 200) 50 else 2000)) list()
+        }
+        btn.setOnClickListener {
+            if (Tags.isRunning) Tags.stop()
+            else {
+                val cm = getSystemService(android.net.ConnectivityManager::class.java)
+                val go = { Tags.start(this); paint(Tags.Progress(Tags.progress.done, Tags.progress.total, true)) }
+                if (cm?.isActiveNetworkMetered == true && Tags.count(this) == 0)
+                    AlertDialog.Builder(this).setTitle("모바일 데이터로 분석할까요?").setMessage("사진마다 작은 미리보기(약 10KB)를 받습니다. 사진이 많으면 데이터가 꽤 듭니다 (1만 장에 약 100MB). Wi-Fi에서 하는 것이 좋습니다.")
+                        .setPositiveButton("지금 분석") { _, _ -> go() }.setNegativeButton("나중에", null).show()
+                else go()
+            }
+        }
+        Tags.onProgress = { p -> runOnUiThread { if (!isFinishing) paint(p) } }
+        val n = Tags.count(this)
+        paint(if (Tags.isRunning) Tags.progress else Tags.Progress(n, n, false))
+        // 이미 나눠 둔 것이 있으면: Wi-Fi 일 때 새로 들어온 사진만 조용히 이어서
+        if (n > 0 && !Tags.isRunning && getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false) Tags.start(this)
+        return ui.col(bar, holder.apply { layoutParams = ui.lp(h = 0, weight = 1f) })
     }
 
     private fun personPage(): View = groupPage({ ph.persons(ns) }, true) { g -> push(g.name.ifEmpty { "이름 없음" } to timelineFor(mapOf("person_id" to g.id))) }
