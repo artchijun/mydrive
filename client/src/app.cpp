@@ -106,7 +106,37 @@ static std::vector<std::string> SplitU(const std::wstring& s) {
 }
 
 static std::wstring CfgPath() { return g_dataDir + L"\\config.json"; }
+// 앱이 마지막으로 저장한 설정의 사본. config.json 이 밖에서 예전 것으로 덮이면(시험 스크립트·백업 복원 등)
+// 이 사본이 더 새것 → 이것으로 되살림. (2026-11-23 z790: 옛 시험 설정으로 덮여 보름 넘게 동기화가 멈췄음)
+static std::wstring CfgLastPath() { return g_dataDir + L"\\config.last.json"; }
+static bool FileTime64(const std::wstring& p, ULONGLONG& t) {
+    WIN32_FILE_ATTRIBUTE_DATA a;
+    if (!GetFileAttributesExW(p.c_str(), GetFileExInfoStandard, &a)) return false;
+    t = ((ULONGLONG)a.ftLastWriteTime.dwHighDateTime << 32) | a.ftLastWriteTime.dwLowDateTime; return true;
+}
+static std::string ReadAll(const std::wstring& p) {
+    std::string s; FILE* f = _wfopen(p.c_str(), L"rb"); if (!f) return s;
+    char b[4096]; size_t n; while ((n = fread(b, 1, sizeof b, f)) > 0) s.append(b, n); fclose(f); return s;
+}
+static void GuardCfg() {
+    ULONGLONG tc = 0, tl = 0;
+    bool hasCfg = FileTime64(CfgPath(), tc), hasLast = FileTime64(CfgLastPath(), tl);
+    if (!hasLast) return;
+    if (hasCfg && tl <= tc + 60ull * 10000000ull) return;          // config.json 이 같거나 더 새것 → 그대로
+    std::string last = ReadAll(CfgLastPath());
+    if (last.empty() || json::parse(last, nullptr, false).is_discarded()) return;
+    if (hasCfg && ReadAll(CfgPath()) == last) return;
+    if (hasCfg) {
+        SYSTEMTIME st; GetLocalTime(&st);
+        wchar_t sfx[40]; swprintf_s(sfx, L".stale-%04d%02d%02d-%02d%02d", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute);
+        std::wstring stale = CfgPath() + sfx;
+        MoveFileExW(CfgPath().c_str(), stale.c_str(), MOVEFILE_REPLACE_EXISTING);
+    }
+    CopyFileW(CfgLastPath().c_str(), CfgPath().c_str(), FALSE);
+    LOG("설정 파일이 예전 것으로 바뀌어 있어 마지막으로 저장한 설정으로 되살림 (예전 것은 config.json.stale-*)");
+}
 static void LoadCfg() {
+    GuardCfg();
     FILE* f = _wfopen(CfgPath().c_str(), L"rb");
     if (!f) return;
     std::string s; char b[4096]; size_t n;
@@ -153,6 +183,9 @@ static void LoadCfg() {
     // 예전 '우선순위 높음' 짝은 맨 위로 (이제는 목록 순서 = 우선순위)
     std::stable_sort(g_cfg.conns.begin(), g_cfg.conns.end(), [](const Conn& a, const Conn& b) { return a.high && !b.high; });
     for (auto& c : g_cfg.conns) c.high = false;
+    // 사본이 아직 없으면(예전 판에서 올라온 PC) 지금 설정으로 하나 만들어 둠
+    if (!g_cfg.conns.empty() && GetFileAttributesW(CfgLastPath().c_str()) == INVALID_FILE_ATTRIBUTES)
+        CopyFileW(CfgPath().c_str(), CfgLastPath().c_str(), TRUE);
 }
 static void SaveCfg() {
     json j;
@@ -168,7 +201,8 @@ static void SaveCfg() {
     FILE* f = _wfopen(tmp.c_str(), L"wb");
     if (!f) return;
     fwrite(s.data(), 1, s.size(), f); fclose(f);
-    MoveFileExW(tmp.c_str(), CfgPath().c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (MoveFileExW(tmp.c_str(), CfgPath().c_str(), MOVEFILE_REPLACE_EXISTING))
+        CopyFileW(CfgPath().c_str(), CfgLastPath().c_str(), FALSE);
 }
 static std::wstring ExePath() { wchar_t e[MAX_PATH]; GetModuleFileNameW(nullptr, e, MAX_PATH); return e; }
 // 설치된 위치(%LOCALAPPDATA%\Programs\Mydrive)에서 실행 중인지 — 개발용 빌드가 자동 실행에 등록되지 않게

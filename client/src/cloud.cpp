@@ -228,6 +228,7 @@ bool Register(const std::wstring& id, const std::wstring& path, const std::wstri
             info.Context(winrt::Windows::Security::Cryptography::CryptographicBuffer::ConvertStringToBinary(
                 id, winrt::Windows::Security::Cryptography::BinaryStringEncoding::Utf8));
             // 이미 등록돼 있는데 설정이 예전 것이면 풀고 다시 (같은 이름으로 다시 등록해도 설정은 안 바뀜)
+            bool already = false;   // 같은 폴더로 이미 등록돼 있음 → 다시 등록이 거절돼도(0x80070001) 그대로 쓰면 됨
             try {
                 auto cur = StorageProviderSyncRootManager::GetSyncRootInformationForId(FullId(id));
                 // PC 폴더를 바꾼 경우도: 예전 폴더에 등록이 남아 있으면 새 폴더에 연결이 안 됨
@@ -238,8 +239,10 @@ bool Register(const std::wstring& id, const std::wstring& path, const std::wstri
                 //   AllowPinning 은 false 로 등록해도 Windows 가 true 로 돌려줘서, 예전에는 켤 때마다 풀었다가 다시 등록했음
                 //   (→ 온라인 전용 파일이 사라지고, 그것을 'PC에서 지움'으로 오해). 이제는 폴더가 바뀐 경우에만 풂.
                 if (!samePath) StorageProviderSyncRootManager::Unregister(FullId(id));
+                already = samePath;
             } catch (...) {}
-            StorageProviderSyncRootManager::Register(info);
+            try { StorageProviderSyncRootManager::Register(info); }
+            catch (winrt::hresult_error const&) { if (!already) throw; }
             return true;
         } catch (winrt::hresult_error const& e) {
             LOG("탐색기 등록 실패 %s: %s (0x%08X)", U(path).c_str(), U(std::wstring(e.message())).c_str(), (unsigned)e.code());
