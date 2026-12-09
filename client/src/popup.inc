@@ -327,6 +327,7 @@ struct Overall {
     bool offline = false;
 };
 static uint64_t g_offlineSince = 0;
+static bool g_heldDemo = GetEnvironmentVariableW(L"MYDRIVE_HELD_DEMO", nullptr, 0) > 0;
 static Overall GetOverall() {
     Overall o;
     bool anyOffline = false, busy = false;
@@ -343,6 +344,15 @@ static Overall GetOverall() {
             if (mv > 0) { o.heldMoved += mv; if (o.heldMovedTo.empty()) o.heldMovedTo = W(to); }
             int64_t hs = e.HeldSinceMs(); if (hs && (!o.heldSince || hs < o.heldSince)) o.heldSince = hs;
         }
+    }
+    if (g_heldDemo && !g_engines.empty()) {   // 화면 시험용 (MYDRIVE_HELD_DEMO=1): 가짜 보류 — [이대로 처리]는 아무것도 하지 않음
+        o.held = 577; o.heldMoved = 380; o.heldMovedTo = L"사진 보관";
+        FILETIME nf; GetSystemTimeAsFileTime(&nf);
+        o.heldSince = (int64_t)((((uint64_t)nf.dwHighDateTime << 32) | nf.dwLowDateTime) / 10000ULL) - 11644473600000LL - 3600000;
+        Engine::HeldDir a; a.rel = "개인개발/20261114 Mydrive/_보관"; a.n = 128; a.files = 101; a.inBin = 101; a.lostOnPC = true; a.samples = {"a.txt"};
+        Engine::HeldDir b; b.rel = "PHOTO/2025/여행"; b.n = 412; b.files = 412; b.moved = 380; b.movedTo = "사진 보관/2025/여행"; b.lostOnPC = true;
+        Engine::HeldDir c; c.rel = "WORKING/.20250524"; c.n = 37; c.files = 37; c.lostOnPC = false;
+        o.heldDirs = {{0, b}, {0, a}, {0, c}};
     }
     std::sort(o.heldDirs.begin(), o.heldDirs.end(), [](const auto& a, const auto& b) { return a.second.n > b.second.n; });
     if (o.heldDirs.size() > 5) o.heldDirs.resize(5);
@@ -1692,6 +1702,7 @@ static void OnClick(int id) {
             std::wstring m = Fmt(L"원인을 모르는 %lld개를 반대쪽에서도 지웁니다.\n휴지통이나 다른 자리에서 찾지 못한 파일들입니다.\n(PC는 휴지통, NAS는 #recycle 로 가서 나중에 되살릴 수 있습니다)\n\n지울까요?", c[HK_UNK].n);
             if (MessageBoxW(g_pop, m.c_str(), L"Mydrive · 확인", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) return;
         }
+        if (g_heldDemo) { AddAlert(A_CONFIRM, L"(화면 시험) 이대로 처리 — 아무것도 하지 않음"); return; }
         // 옮긴 것: 짝이 확인된 것을 먼저 풀어 둠 (원인 모름 묶음 안의 옮긴 것도) → 그 뒤 묶음별로 지우기/되살리기 (되살리기는 풀어 둔 것을 건드리지 않음)
         if (g_hcDel[HK_MOVE] && c[HK_MOVE].n > 0) for (auto& e : g_engines) if (e->HeldMoved(nullptr) > 0) e->ConfirmMoved();
         int64_t nd = 0, nr = 0;
