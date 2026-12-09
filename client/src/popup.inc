@@ -408,6 +408,7 @@ static std::wstring ConnName(int i) { return i >= 0 && i < (int)g_engines.size()
 struct StuckMark { uint64_t alertedAt = 0; int n = 0; bool seen = true; std::wstring why; };
 static std::map<std::wstring, StuckMark> g_stuckMarks;
 static int64_t g_prevHeld = 0;
+static bool g_hcDel[3] = {true, true, false};   // 삭제 보류 카드마다 지우기(true)/되살리기(false). 권장: 지움·옮김은 지우기, 원인 모름은 되살리기
 static bool g_prevOffline = false;
 static void WatchAlerts(const Overall& o) {
     uint64_t now = GetTickCount64();
@@ -725,7 +726,6 @@ static int HeldLines(const Engine::HeldDir& d) {
 //   묶음(폴더·방향)마다 원인으로 나눔: 원인 모름이 하나라도 있으면 '원인 모름' 카드 (그 안의 옮긴 것은 '옮김' 카드에서 함께 정함),
 //   나머지는 옮긴 것이 있으면 '옮김', 아니면 '직접 지움'. 카드마다 [지우기|되살리기]를 골라 두고 맨 아래 한 번에 처리
 enum { HK_DEL = 0, HK_MOVE = 1, HK_UNK = 2 };
-static bool g_hcDel[3] = {true, true, false};   // 카드마다 지우기(true)/되살리기(false). 권장: 지움·옮김은 지우기, 원인 모름은 되살리기
 struct HeldCard { int64_t n = 0; std::vector<int> dirs; std::vector<std::wstring> lines; std::vector<int> lineDir; };   // lineDir: 줄마다 묶음 번호
 static size_t g_heldDrawn = 0;   // 창에 보인 묶음 수 ([이대로 처리]는 보인 것만)
 static int HeldKind(const Engine::HeldDir& d) {
@@ -1689,11 +1689,7 @@ static void OnClick(int id) {
         if (o.heldDirs.size() > g_heldDrawn) o.heldDirs.resize(g_heldDrawn);   // 창에 보인 묶음만
         HeldCard c[3]; HeldCards(o, c);
         if (c[HK_UNK].n > 0 && g_hcDel[HK_UNK]) {   // 원인 모름을 지우는 것만 한 번 더 확인
-            std::wstring m = Fmt(L"원인을 모르는 %lld개를 반대쪽에서도 지웁니다.
-휴지통이나 다른 자리에서 찾지 못한 파일들입니다.
-(PC는 휴지통, NAS는 #recycle 로 가서 나중에 되살릴 수 있습니다)
-
-지울까요?", c[HK_UNK].n);
+            std::wstring m = Fmt(L"원인을 모르는 %lld개를 반대쪽에서도 지웁니다.\n휴지통이나 다른 자리에서 찾지 못한 파일들입니다.\n(PC는 휴지통, NAS는 #recycle 로 가서 나중에 되살릴 수 있습니다)\n\n지울까요?", c[HK_UNK].n);
             if (MessageBoxW(g_pop, m.c_str(), L"Mydrive · 확인", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) return;
         }
         // 옮긴 것: 짝이 확인된 것을 먼저 풀어 둠 (원인 모름 묶음 안의 옮긴 것도) → 그 뒤 묶음별로 지우기/되살리기 (되살리기는 풀어 둔 것을 건드리지 않음)
