@@ -61,14 +61,12 @@ object Sort {
                 pf.putStr("sort_folders", (v - phone).sorted().joinToString("\n"))                         // 아직 사진이 없는, 내가 만든 폴더
             }
         /** 확실한 것(같은 때 같은 곳 사진이 그 폴더에 있음)은 새로 찍으면 묻지 않고 옮길지 (기본: 제안만) */
-        /** 맞는 폴더가 없는 여행·답사 묶음을 새 폴더로 제안할지 (기본: 아니요 — 여행마다 폴더가 생기지 않게. 곳별로는 장소 탭에서) */
-        var newFolders: Boolean get() = pf.bool("sort_new", false); set(v) = pf.putBool("sort_new", v)
         var auto: Boolean get() = pf.bool("sort_auto", false); set(v) = pf.putBool("sort_auto", v)
         var lastMsg: String get() = pf.str("sort_msg", ""); set(v) = pf.putStr("sort_msg", v)
         /** 제안을 만들 때 쓴 기준 (기준이 바뀌면 예전 제안은 지움) */
         var rulesSeen: String get() = pf.str("sort_rules_seen", ""); set(v) = pf.putStr("sort_rules_seen", v)
-        /** 지금 기준: 판(앱이 바뀌면 나누는 방식이 바뀌었을 수 있음) + 새 폴더 제안 여부 */
-        val rulesNow: String get() = "loc2|" + newFolders
+        /** 지금 기준: 판(앱이 바뀌면 나누는 방식이 바뀌었을 수 있음) */
+        val rulesNow: String get() = "loc3"
         var lastRun: Long get() = pf.long("sort_last", 0); set(v) = pf.putLong("sort_last", v)
     }
 
@@ -79,7 +77,7 @@ object Sort {
     fun allowed(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
 
     // ---------- 적어 두기 ----------
-    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sort.db", null, 4) {
+    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sort.db", null, 5) {
         override fun onCreate(d: SQLiteDatabase) {
             // 제안·결정: 사진마다 한 줄. id = 사진 번호(MediaStore). state: 0 옮김 · 1 되돌림 · 3 못 옮김 · 4 제안(기다림) · 5 아니에요(다시 제안 안 함)
             //   grp = 묶음, title = 카드 제목(폴더 이름 또는 새 폴더 이름), neu = 새 폴더, sure = 같은 때 같은 곳 근거, t0·t1 = 묶음의 처음·끝 찍은 때
@@ -87,33 +85,56 @@ object Sort {
             d.execSQL("CREATE INDEX s_st ON s(state, grp)")
             // 찍은 곳·때 (사진 파일에서 읽은 것). mt = 그때의 바뀐 때 (바뀌면 다시 읽음). 위치가 없으면 lat NULL
             d.execSQL("CREATE TABLE geo(id INTEGER PRIMARY KEY, lat REAL, lon REAL, taken INTEGER, mt INTEGER)")
+            v5(d)
         }
-        // 4: 모습 비교(그림 인식)를 버리고 찍은 곳으로 → 예전 제안은 기준이 달라 모두 버림
-        override fun onUpgrade(d: SQLiteDatabase, a: Int, b: Int) { for (t in listOf("s", "ex", "geo")) d.execSQL("DROP TABLE IF EXISTS $t"); onCreate(d) }
+        // 5: 제안의 갈래(kind 0 같은 때 · 1 곳 규칙 · 2 여행), 고를 폴더들(cands), 사진마다 붙는 말(tag: 그날 근거·도시)
+        //    곳 규칙 표 r: state 0 짝 후보 · 1 규칙 · 2 아니에요. folders 는 줄바꿈으로, sample 은 보기 사진 번호들
+        private fun v5(d: SQLiteDatabase) {
+            for (c in listOf("kind INTEGER DEFAULT 0", "cands TEXT", "tag TEXT", "rule INTEGER DEFAULT 0")) d.execSQL("ALTER TABLE s ADD COLUMN $c")
+            d.execSQL("CREATE TABLE r(id INTEGER PRIMARY KEY AUTOINCREMENT, lat REAL, lon REAL, folders TEXT, state INTEGER, name TEXT, at INTEGER, total INTEGER, days INTEGER, t0 INTEGER, t1 INTEGER, sample TEXT)")
+        }
+        // 4: 모습 비교(그림 인식)를 버리고 찍은 곳으로 → 예전 제안은 기준이 달라 모두 버림. 5: 열·표만 더함 (옮긴 기록은 그대로)
+        override fun onUpgrade(d: SQLiteDatabase, a: Int, b: Int) {
+            if (a < 4) { for (t in listOf("s", "ex", "geo", "r")) d.execSQL("DROP TABLE IF EXISTS $t"); onCreate(d) } else if (a < 5) v5(d)
+        }
     }
     @Volatile private var dbh: Db? = null
     private fun db(ctx: Context) = (dbh ?: synchronized(this) { dbh ?: Db(ctx.applicationContext).also { dbh = it } }).writableDatabase
 
-    class Entry(val id: Long, val name: String, val src: String, val dst: String, val why: String, val at: Long, val state: Int, val err: String, val taken: Long = 0) {
+    /** dst = 옮길 곳 (곳 규칙에서 아직 안 고른 날은 빈 글), tag = 그날의 근거·도시 */
+    class Entry(val id: Long, val name: String, val src: String, val dst: String, val why: String, val at: Long, val state: Int, val err: String, val taken: Long = 0, val tag: String = "") {
         val uri get() = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
     }
-    private const val COLS = "s.id, name, src, dst, why, at, state, err, IFNULL(g.taken, 0)"
+    private const val COLS = "s.id, name, src, dst, why, at, state, err, IFNULL(g.taken, 0), IFNULL(tag, '')"
     private fun entries(ctx: Context, where: String, args: Array<String>? = null): List<Entry> =
         db(ctx).rawQuery("SELECT $COLS FROM s LEFT JOIN geo g ON g.id = s.id WHERE $where", args).use { c ->
-            List(c.count) { c.moveToNext(); Entry(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getLong(5), c.getInt(6), c.getString(7) ?: "", c.getLong(8)) }
+            List(c.count) { c.moveToNext(); Entry(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getLong(5), c.getInt(6), c.getString(7) ?: "", c.getLong(8), c.getString(9)) }
         }
     /** 최근 것 (새것부터) */
     fun recent(ctx: Context, limit: Int, state: Int): List<Entry> = entries(ctx, "state=$state ORDER BY at DESC LIMIT $limit")
     fun count(ctx: Context, state: Int): Int = db(ctx).rawQuery("SELECT COUNT(*) FROM s WHERE state=$state", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 
     /** 제안 묶음 하나 (카드 하나) */
-    class Group(val key: String, val title: String, val dst: String, val isNew: Boolean, val why: String, val sure: Boolean, val from: Long, val to: Long, val entries: List<Entry>)
+    /** kind = Learn.SAME·RULE·TRIP, cands = 곳 규칙의 폴더들 (날짜마다 이 가운데 고름) */
+    class Group(val key: String, val title: String, val dst: String, val isNew: Boolean, val why: String, val sure: Boolean, val from: Long, val to: Long, val entries: List<Entry>,
+                val kind: Int = Learn.SAME, val cands: List<String> = emptyList())
     /** 제안 묶음들 (새것부터) */
     fun groups(ctx: Context): List<Group> {
-        val heads = db(ctx).rawQuery("SELECT grp, MAX(title), MAX(dst), MAX(neu), MAX(why), MAX(sure), MIN(t0), MAX(t1) FROM s WHERE state=$SUGGEST GROUP BY grp ORDER BY MAX(t1) DESC", null).use { c ->
-            List(c.count) { c.moveToNext(); arrayOf<Any>(c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3) == 1, c.getString(4) ?: "", c.getInt(5) == 1, c.getLong(6), c.getLong(7)) } }
+        val heads = db(ctx).rawQuery("SELECT grp, MAX(title), MAX(dst), MAX(neu), MAX(why), MAX(sure), MIN(t0), MAX(t1), MAX(kind), MAX(cands) FROM s WHERE state=$SUGGEST GROUP BY grp ORDER BY MAX(t1) DESC", null).use { c ->
+            List(c.count) { c.moveToNext(); arrayOf<Any>(c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3) == 1, c.getString(4) ?: "", c.getInt(5) == 1, c.getLong(6), c.getLong(7), c.getInt(8), c.getString(9) ?: "") } }
         return heads.map { h -> Group(h[0] as String, h[1] as String, h[2] as String, h[3] as Boolean, h[4] as String, h[5] as Boolean, h[6] as Long, h[7] as Long,
-            entries(ctx, "state=$SUGGEST AND grp=? ORDER BY g.taken, s.id", arrayOf(h[0] as String))) }
+            entries(ctx, "state=$SUGGEST AND grp=? ORDER BY g.taken, s.id", arrayOf(h[0] as String)), h[8] as Int, (h[9] as String).split('\n').filter { it.isNotEmpty() }) }
+    }
+
+    /** 서버의 자리: 사진 번호 → (서버 경로, 백업됨). 백업 기록에 없으면 빠짐 */
+    fun serverOf(ctx: Context, ids: Collection<Long>): Map<Long, Pair<String, Boolean>> {
+        val out = HashMap<Long, Pair<String, Boolean>>()
+        try {
+            val d = Backup.db(ctx)
+            for (part in ids.chunked(500)) d.rawQuery("SELECT id, srv_path, state FROM media WHERE id IN (${part.joinToString(",") { (it * 2).toString() }})", null).use { c ->
+                while (c.moveToNext()) out[c.getLong(0) / 2] = (c.getString(1) ?: "") to (c.getInt(2) == Backup.DONE) }
+        } catch (e: Exception) { }
+        return out
     }
 
     /** 앱이 만든 폴더 (따로 고르지 않으면 견주지 않음) */
@@ -183,25 +204,31 @@ object Sort {
         } finally { pool.shutdownNow() }
     }
 
-    // ---------- 새 폴더 이름 ----------
-    private val placeNames = HashMap<String, String>()
-    /** 그 곳의 이름 (도시·동네). 지명 찾기가 안 되면 빈 글 */
-    private fun placeName(ctx: Context, lat: Double, lon: Double): String {
+    // ---------- 지명 ----------
+    private val placeNames = HashMap<String, Pair<String, String>>()
+    /** 그 곳의 (도시·동네, 나라). 지명 찾기(인터넷)가 안 되면 빈 글 */
+    private fun place(ctx: Context, lat: Double, lon: Double): Pair<String, String> {
         val k = "%.2f,%.2f".format(Locale.US, lat, lon)
         synchronized(placeNames) { placeNames[k]?.let { return it } }
         val n = try {
-            if (!Geocoder.isPresent()) "" else {
+            if (!Geocoder.isPresent()) "" to "" else {
                 @Suppress("DEPRECATION")
                 val a = Geocoder(ctx, Locale.KOREAN).getFromLocation(lat, lon, 1)?.firstOrNull()
-                Learn.clean(a?.locality ?: a?.subAdminArea ?: a?.adminArea ?: a?.countryName ?: "")
+                Learn.clean(a?.locality ?: a?.subAdminArea ?: a?.adminArea ?: "") to Learn.clean(a?.countryName ?: "")
             }
-        } catch (e: Exception) { "" }
+        } catch (e: Exception) { "" to "" }
         synchronized(placeNames) { placeNames[k] = n }
         return n
     }
-    private fun newName(ctx: Context, p: Learn.Plan): String {
+    fun placeName(ctx: Context, lat: Double, lon: Double): String = place(ctx, lat, lon).let { it.first.ifEmpty { it.second } }
+    /** 여행 폴더 이름 "yyyyMMdd 나라 여행" (집과 같은 나라면 가장 많이 찍은 도시) + 날마다 도시 */
+    private fun tripName(ctx: Context, p: Learn.Plan, homeCountry: String): Pair<String, Map<Long, String>> {
         val day = SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(Date(p.from))
-        return Learn.clean("$day " + placeName(ctx, p.lat, p.lon))
+        val per = p.days.associate { it.key to place(ctx, it.lat, it.lon) }
+        val abroad = per.values.map { it.second }.filter { it.isNotEmpty() && it != homeCountry }
+        val where = abroad.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
+            ?: p.days.maxByOrNull { it.ids.size }?.let { per[it.key]?.first }.orEmpty()
+        return Learn.clean("$day ${where.ifEmpty { "" }} 여행".replace("  ", " ")) to per.mapValues { it.value.first }
     }
 
     // ---------- 옮기기 ----------
@@ -268,26 +295,56 @@ object Sort {
             if (stop()) return Result(0, 0, 0, 0, 0, "멈춤 — 다시 누르면 이어서 (읽은 것은 남아 있음)")
 
             val d = db(ctx)
+            val tz = TimeZone.getDefault().getOffset(System.currentTimeMillis()).toLong()
+            val pls = placed.map { Learn.Placed(it.rel, it.lat, it.lon, it.taken, it.id) }
+            // 곳↔폴더 짝 후보를 새로 찾음 (전체를 살필 때만 — 규칙·'아니에요'가 있는 곳은 건너뜀)
+            if (!onlyNew) {
+                d.delete("r", "state=0", null)
+                val known = places(ctx, -1).map { it.lat to it.lon }
+                for (h in Learn.pairs(pls, known, tz).take(20)) d.insert("r", null, ContentValues().apply {
+                    put("lat", h.lat); put("lon", h.lon); put("folders", h.folders.joinToString("\n") { "${it.first}\t${it.second}" }); put("state", 0)
+                    put("name", placeName(ctx, h.lat, h.lon)); put("at", System.currentTimeMillis()); put("total", h.total); put("days", h.days)
+                    put("t0", h.from); put("t1", h.to); put("sample", h.sample.joinToString(",") { it.id.toString() })
+                })
+            }
+            val rules = places(ctx, 1).map { Learn.Rule(it.id, it.lat, it.lon, it.folders) }
+            val ruleName = places(ctx, 1).associate { it.id to it.name }
+
             val decided = HashSet<Long>()
             d.rawQuery("SELECT id FROM s WHERE state<>$SUGGEST", null).use { c -> while (c.moveToNext()) decided += c.getLong(0) }
+            if (onlyNew) d.rawQuery("SELECT id FROM s WHERE state=$SUGGEST", null).use { c -> while (c.moveToNext()) decided += c.getLong(0) }   // 이미 제안한 것은 그대로
             val open = cam.filter { it.id !in decided }
-            val plans = Learn.plan(open.map { Learn.Spot(it.id, it.lat, it.lon, it.taken) },
-                placed.map { Learn.Placed(it.rel, it.lat, it.lon, it.taken) }, TimeZone.getDefault().getOffset(System.currentTimeMillis()).toLong(), st.newFolders)
+            val plans = Learn.plan(open.map { Learn.Spot(it.id, it.lat, it.lon, it.taken) }, pls, rules, tz)
+            // 집이 있는 나라 (여행 이름에 나라를 붙일지): 사진이 가장 많은 곳
+            val homeCountry by lazy {
+                (cam + placed).filter { !it.lat.isNaN() && !(it.lat == 0.0 && it.lon == 0.0) }.groupingBy { Math.round(it.lat * 10) to Math.round(it.lon * 10) }.eachCount()
+                    .maxByOrNull { it.value }?.key?.let { place(ctx, it.first / 10.0, it.second / 10.0).second }.orEmpty()
+            }
             val byId = open.associateBy { it.id }
+            val mon = SimpleDateFormat("M월", Locale.KOREA)
             var moved = 0; var sug = 0
+            // 이름(지명)은 인터넷을 쓰므로 저장 전에 미리
+            val named = plans.map { p ->
+                when (p.kind) {
+                    Learn.TRIP -> tripName(ctx, p, homeCountry).let { (t, tags) -> Triple(t, "DCIM/" + t + "/", p.days.flatMap { dd -> dd.ids.map { it to (tags[dd.key] ?: "") } }.toMap()) }
+                    Learn.RULE -> Triple((ruleName[p.ruleId] ?: "").ifEmpty { "이 곳" } + " · " + mon.format(Date(p.from)), p.folder ?: "",
+                        p.days.flatMap { dd -> dd.ids.map { it to dd.note } }.toMap())
+                    else -> Triple(Learn.leaf(p.folder!!), p.folder, emptyMap())
+                }
+            }
             d.beginTransaction()
             try {
                 if (!onlyNew) d.delete("s", "state=$SUGGEST", null)   // 다시 셈 (기준·폴더가 바뀌었을 수 있음)
-                for (p in plans) {
-                    val title = p.folder?.let { Learn.leaf(it) } ?: newName(ctx, p)
-                    val dst = p.folder ?: ("DCIM/" + title.ifEmpty { "새 폴더" } + "/")
+                for ((i, p) in plans.withIndex()) {
+                    val (title, dst, tags) = named[i]
+                    val pickOf = p.days.flatMap { dd -> dd.ids.map { it to (dd.pick ?: "") } }.toMap()
                     val grp = "g" + p.ids.first()
                     for (id in p.ids) {
                         val r = byId[id] ?: continue
                         d.insertWithOnConflict("s", null, ContentValues().apply {
-                            put("id", id); put("name", r.name); put("src", Learn.WATCH); put("dst", dst); put("why", p.why); put("at", System.currentTimeMillis())
-                            put("state", SUGGEST); put("err", ""); put("grp", grp); put("title", title); put("neu", if (p.folder == null) 1 else 0); put("sure", if (p.sure) 1 else 0)
-                            put("t0", p.from); put("t1", p.to)
+                            put("id", id); put("name", r.name); put("src", Learn.WATCH); put("dst", if (p.kind == Learn.RULE) pickOf[id] ?: "" else dst); put("why", p.why); put("at", System.currentTimeMillis())
+                            put("state", SUGGEST); put("err", ""); put("grp", grp); put("title", title); put("neu", if (p.kind == Learn.TRIP) 1 else 0); put("sure", if (p.sure) 1 else 0)
+                            put("t0", p.from); put("t1", p.to); put("kind", p.kind); put("cands", p.cands.joinToString("\n")); put("tag", tags[id] ?: ""); put("rule", p.ruleId)
                         }, SQLiteDatabase.CONFLICT_REPLACE)
                         sug++
                     }
@@ -295,7 +352,7 @@ object Sort {
                 d.setTransactionSuccessful()
             } finally { d.endTransaction() }
             // 새로 찍은 사진: '확실한 것은 옮김'이면 같은 때 같은 곳 근거가 있는 것만 옮김
-            if (onlyNew && st.auto && allowed()) for (p in plans) if (p.sure && p.folder != null)
+            if (onlyNew && st.auto && allowed()) for (p in plans) if (p.sure && p.folder != null && p.kind != Learn.TRIP)
                 for (e in entries(ctx, "state=$SUGGEST AND grp=?", arrayOf("g" + p.ids.first()))) if (accept(ctx, e) == null) { moved++; sug-- }
             val noGps = open.count { it.lat.isNaN() || (it.lat == 0.0 && it.lon == 0.0) }
             val left = open.size - sug - moved
@@ -318,11 +375,19 @@ object Sort {
         db(ctx).execSQL("UPDATE s SET state=$FAILED, err=?, at=${System.currentTimeMillis()} WHERE id=${e.id}", arrayOf(ex.message ?: ex.javaClass.simpleName))
         ex.message ?: ex.javaClass.simpleName
     }
-    /** 묶음을 옮김 (to 가 있으면 그 폴더로). 옮긴 장수와 못 옮긴 장수 */
-    fun acceptGroup(ctx: Context, g: Group, to: String = g.dst): Pair<Int, Int> {
+    /** 묶음을 옮김 (to 가 있으면 모두 그 폴더로, 없으면 사진마다 고른 곳으로 — 아직 안 고른 날은 남겨 둠). 옮긴 장수와 못 옮긴 장수 */
+    fun acceptGroup(ctx: Context, g: Group, to: String? = null): Pair<Int, Int> {
         var ok = 0; var bad = 0
-        for (e in entries(ctx, "state=$SUGGEST AND grp=?", arrayOf(g.key))) if (accept(ctx, e, to) == null) ok++ else bad++
+        for (e in entries(ctx, "state=$SUGGEST AND grp=?", arrayOf(g.key))) {
+            val dst = to ?: e.dst
+            if (dst.isEmpty()) continue
+            if (accept(ctx, e, dst) == null) ok++ else bad++
+        }
         return ok to bad
+    }
+    /** 곳 규칙 카드: 이 사진들(그날)을 이 폴더로 고름 (빈 글이면 고르지 않음) */
+    fun pickDay(ctx: Context, ids: Collection<Long>, folder: String) {
+        val d = db(ctx); for (part in ids.chunked(500)) d.execSQL("UPDATE s SET dst=? WHERE state=$SUGGEST AND id IN (${part.joinToString(",")})", arrayOf(folder))
     }
     /** 새 폴더 이름 바꾸기 */
     fun renameGroup(ctx: Context, g: Group, name: String) {
@@ -342,6 +407,47 @@ object Sort {
         clearSuggest(ctx); st.rulesSeen = st.rulesNow
         return had
     }
+
+    // ---------- 곳 규칙 ----------
+    /** state 0 짝 후보 · 1 규칙 · 2 아니에요. folders 의 셈(count)은 짝 후보일 때만 */
+    class Place(val id: Long, val lat: Double, val lon: Double, val folders: List<String>, val counts: List<Int>, val state: Int, val name: String,
+                val total: Int, val days: Int, val from: Long, val to: Long, val sample: List<Long>)
+    /** state = -1 이면 모두 */
+    fun places(ctx: Context, state: Int): List<Place> =
+        db(ctx).rawQuery("SELECT id, lat, lon, folders, state, name, total, days, t0, t1, sample FROM r" + (if (state >= 0) " WHERE state=$state" else "") + " ORDER BY total DESC, id", null).use { c ->
+            List(c.count) {
+                c.moveToNext()
+                val fs = (c.getString(3) ?: "").split('\n').filter { it.isNotEmpty() }
+                Place(c.getLong(0), c.getDouble(1), c.getDouble(2), fs.map { it.substringBefore('\t') }, fs.map { it.substringAfter('\t', "0").toIntOrNull() ?: 0 }, c.getInt(4),
+                    c.getString(5) ?: "", c.getInt(6), c.getInt(7), c.getLong(8), c.getLong(9), (c.getString(10) ?: "").split(',').mapNotNull { it.toLongOrNull() })
+            }
+        }
+    /** 짝 후보를 규칙으로 (폴더들을 고쳐서), 또는 규칙의 폴더 고치기 */
+    fun setRule(ctx: Context, id: Long, folders: List<String>) {
+        db(ctx).execSQL("UPDATE r SET state=1, folders=?, at=${System.currentTimeMillis()} WHERE id=$id", arrayOf(folders.joinToString("\n")))
+    }
+    /** 짝 후보 '아니에요' 또는 규칙 지우기 → 이 곳은 다시 짝으로 묻지 않음 */
+    fun dropRule(ctx: Context, id: Long) { db(ctx).execSQL("UPDATE r SET state=2, at=${System.currentTimeMillis()} WHERE id=$id") }
+    /** 고른 사진을 찍은 곳 (사진 목록의 사진이면 적어 둔 것, 아니면 파일에서). 위치가 없으면 null */
+    fun locOf(ctx: Context, uri: android.net.Uri): Pair<Double, Double>? {
+        val id = try { ContentUris.parseId(uri) } catch (e: Exception) { -1L }
+        if (id > 0) db(ctx).rawQuery("SELECT lat, lon FROM geo WHERE id=$id AND lat IS NOT NULL", null).use { c -> if (c.moveToFirst()) return c.getDouble(0) to c.getDouble(1) }
+        if (id > 0 && uri.authority == MediaStore.AUTHORITY && !uri.path.orEmpty().contains("picker")) exif(ctx, id)?.let { if (!it[0].isNaN() && !(it[0] == 0.0 && it[1] == 0.0)) return it[0] to it[1] }
+        return try {
+            ctx.contentResolver.openInputStream(uri)?.use { s -> val f = FloatArray(2); if (android.media.ExifInterface(s).getLatLong(f) && !(f[0] == 0f && f[1] == 0f)) f[0].toDouble() to f[1].toDouble() else null }
+        } catch (e: Exception) { null }
+    }
+    /** 규칙 더하기: 이 곳 둘레 1.5km → 폴더들. 곳 이름을 돌려줌 */
+    fun addRule(ctx: Context, lat: Double, lon: Double, folders: List<String>, photo: Long): String {
+        val name = placeName(ctx, lat, lon)
+        db(ctx).insert("r", null, ContentValues().apply {
+            put("lat", lat); put("lon", lon); put("folders", folders.joinToString("\n")); put("state", 1); put("name", name); put("at", System.currentTimeMillis())
+            put("total", 0); put("days", 0); put("t0", 0); put("t1", 0); put("sample", if (photo > 0) "$photo" else "")
+        })
+        return name.ifEmpty { "이 곳" }
+    }
+    /** 짝 다시 찾기: '아니에요' 한 곳도 다시 후보가 될 수 있게 (다음 살펴보기 때 찾음) */
+    fun forgetPairs(ctx: Context) { db(ctx).delete("r", "state<>1", null) }
 
     /** '아니에요' 한 것을 모두 다시 제안 받을 수 있게 */
     fun forgetNo(ctx: Context) { db(ctx).delete("s", "state=$NO", null) }

@@ -1,5 +1,6 @@
 package kr.artchijun.myphoto
 
+import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
@@ -8,11 +9,10 @@ import kotlin.math.sqrt
 /**
  * 사진 정리의 기준 — "어디서 찍었나"가 첫째 (화면·휴대폰 저장소와 떨어진 순수한 계산 — 시험하기 쉽게).
  *   ① 위치가 없는 사진은 건드리지 않음 (억지로 다 나누지 않음)
- *   ② 자주 가는 곳(집·학교처럼 여러 날 사진을 찍은 곳): 그날(6시간 안) 같은 곳 사진을 이미 어느 폴더에 넣어 두었을 때만 그 폴더로
- *   ③ 그 밖의 곳: 날짜·곳이 이어지는 사진을 한 묶음(여행·답사·행사)으로 보고
- *        - 같은 때(7일 안) 같은 곳(1km 안) 사진이 든 폴더가 있으면 그 폴더
- *        - 없으면 그대로 둠 (여행마다 새 폴더를 만들지 않음 — newFolders 를 켰을 때만 새 폴더 "날짜 장소")
- *        - 아니면 그대로 둠
+ *   ② 같은 때 같은 곳: 그때(자주 가는 곳은 6시간, 그 밖은 7일 안) 같은 곳(1km) 사진이 든 폴더가 있으면 그 폴더
+ *   ③ 곳 규칙: 사용자가 맞다고 한 "이 곳 ↔ 폴더(여럿일 수 있음)" — 한 달에 한 장 카드, 날짜마다 폴더를 고름
+ *        (폴더가 하나면 그 폴더, 여럿이면 ±7일 안 같은 곳 사진이 든 폴더를 미리 고름, 없으면 비워 둠)
+ *   ④ 여행: 처음 가 보는 곳(앞서 30km 안에서 찍은 사진이 없는 곳) 사진이 이틀 넘게 이어지면 새 폴더 하나
  *   어느 쪽이든 두 폴더가 비슷하게 맞으면 고르지 않음 (가장 많은 폴더가 둘째의 두 배는 넘어야 함)
  */
 object Learn {
@@ -25,22 +25,37 @@ object Learn {
     const val SAME_DAY = 6 * 3600_000L
     /** 자주 가는 곳: 사진을 찍은 날이 이만큼 넘는 곳 */
     const val FREQ_DAYS = 20
-    /** 한 묶음(여행·답사): 앞 사진과 36시간 안, 50km 안이면 이어짐 */
+    /** 한 묶음(답사): 앞 사진과 36시간 안, 50km 안이면 이어짐 */
     const val GAP = 36 * 3600_000L
     const val TRIP_M = 50_000.0
-    /** 새 폴더를 제안할 만한 묶음의 장수 */
-    const val NEW_MIN = 12
+    /** 곳 규칙이 닿는 거리 */
+    const val RULE_M = 1500.0
+    /** 여행: 사진 사이 800km 안, 20장·이틀 넘게, 80% 넘게 처음 가는 곳(앞서 30km 안 사진 없음) */
+    const val TOUR_M = 800_000.0
+    const val TOUR_MIN = 20
+    const val NEW_M = 30_000.0
+    const val NEW_SHARE = 0.8
+
+    const val SAME = 0; const val RULE = 1; const val TRIP = 2
 
     /** 카메라 폴더의 사진 (위치를 모르면 lat = NaN) */
     class Spot(val id: Long, val lat: Double, val lon: Double, val taken: Long) {
         val has: Boolean get() = !lat.isNaN() && !lon.isNaN() && !(lat == 0.0 && lon == 0.0)
     }
-    /** 내 폴더에 이미 든 사진 */
-    class Placed(val folder: String, val lat: Double, val lon: Double, val taken: Long) {
+    /** 내 폴더에 이미 든 사진 (id 는 보기 그림용) */
+    class Placed(val folder: String, val lat: Double, val lon: Double, val taken: Long, val id: Long = 0) {
         val has: Boolean get() = !lat.isNaN() && !lon.isNaN() && !(lat == 0.0 && lon == 0.0)
     }
-    /** 제안 하나: folder 가 null 이면 새 폴더. sure = 같은 때 같은 곳 사진이 그 폴더에 있음 */
-    class Plan(val ids: List<Long>, val folder: String?, val from: Long, val to: Long, val lat: Double, val lon: Double, val why: String, val sure: Boolean)
+    /** 곳 규칙: 이 곳(1.5km 안) 사진은 이 폴더들 가운데 하나로 */
+    class Rule(val id: Long, val lat: Double, val lon: Double, val folders: List<String>)
+    /** 하루치: key = 그 날(1970년부터 날 수), pick = 미리 고른 폴더(없으면 null), lat/lon = 그날 사진 가운데 */
+    class Day(val key: Long, val ids: List<Long>, val pick: String?, val note: String, val lat: Double, val lon: Double)
+    /** 제안 하나: folder 가 null 이면 새 폴더(TRIP) 또는 날짜마다 고름(RULE). sure = 근거가 넉넉함 */
+    class Plan(val kind: Int, val ids: List<Long>, val folder: String?, val cands: List<String>, val from: Long, val to: Long,
+               val lat: Double, val lon: Double, val why: String, val sure: Boolean, val days: List<Day> = emptyList(), val ruleId: Long = 0)
+    /** 곳↔폴더 짝 후보: 이 곳 사진이 이 폴더들에 주로 들어 있음 */
+    class Haunt(val lat: Double, val lon: Double, val folders: List<Pair<String, Int>>, val total: Int, val days: Int,
+                val from: Long, val to: Long, val sample: List<Placed>)
 
     /** 두 곳 사이 거리(m) — 가까운 거리라 평면으로 어림 (먼 거리는 '멀다'만 알면 됨) */
     fun meters(lat1: Double, lon1: Double, lat2: Double, lon2: Double): Double {
@@ -48,54 +63,55 @@ object Learn {
         val dx = (lon2 - lon1) * 111_320.0 * cos(Math.toRadians((lat1 + lat2) / 2))
         return sqrt(dx * dx + dy * dy)
     }
+    fun dayOf(t: Long, tz: Long) = Math.floorDiv(t + tz, 86_400_000L)
 
-    // 1km 안을 빨리 찾으려고 칸(위도 0.01° ≈ 1.1km, 경도 0.02°)으로 나눠 둠 — 둘레 9칸만 보면 됨
-    private fun ca(lat: Double) = floor(lat / 0.01).toLong()
-    private fun cb(lon: Double) = floor(lon / 0.02).toLong()
-    private fun key(a: Long, b: Long) = (a + 20_000) * 100_000 + (b + 20_000)
-    private class Index(placed: List<Placed>) {
-        val m = HashMap<Long, ArrayList<Placed>>()
-        init { for (p in placed) m.getOrPut(key(ca(p.lat), cb(p.lon))) { ArrayList() } += p }
-        fun near(lat: Double, lon: Double): List<Placed> {
-            val a = ca(lat); val b = cb(lon); val out = ArrayList<Placed>()
-            for (i in -1..1) for (j in -1..1) m[key(a + i, b + j)]?.forEach { if (meters(lat, lon, it.lat, it.lon) <= NEAR_M) out += it }
+    // 가까운 곳을 빨리 찾으려고 칸으로 나눠 둠 — 둘레 9칸만 보면 됨
+    private fun key(a: Long, b: Long) = (a + 2_000_000) * 10_000_000 + (b + 2_000_000)
+    private class Grid<T>(val sa: Double, val sb: Double, items: List<T>, val pos: (T) -> Pair<Double, Double>) {
+        val m = HashMap<Long, ArrayList<T>>()
+        fun a(lat: Double) = floor(lat / sa).toLong()
+        fun b(lon: Double) = floor(lon / sb).toLong()
+        init { for (p in items) { val (la, lo) = pos(p); m.getOrPut(key(a(la), b(lo))) { ArrayList() } += p } }
+        fun near(lat: Double, lon: Double, r: Double): List<T> {
+            val x = a(lat); val y = b(lon); val out = ArrayList<T>()
+            for (i in -1..1) for (j in -1..1) m[key(x + i, y + j)]?.forEach { val (la, lo) = pos(it); if (meters(lat, lon, la, lo) <= r) out += it }
             return out
         }
     }
+    // 1km: 위도 0.01° ≈ 1.1km, 경도 0.02° / 1.5km: 0.015°, 0.03° / 30km: 0.3°, 0.6°
+    private fun idx1(pl: List<Placed>) = Grid(0.01, 0.02, pl) { it.lat to it.lon }
 
     /**
      * 카메라 폴더 사진들 → 제안들 (새것부터). tz = 이 휴대폰의 시간대 차이(ms, '같은 날'을 셀 때).
      * 제안에 안 든 사진은 그대로 둠.
      */
-    fun plan(cam: List<Spot>, placed: List<Placed>, tz: Long = 0, newFolders: Boolean = false): List<Plan> {
+    fun plan(cam: List<Spot>, placed: List<Placed>, rules: List<Rule> = emptyList(), tz: Long = 0): List<Plan> {
         val gps = cam.filter { it.has }.sortedBy { it.taken }
         val pl = placed.filter { it.has }
-        val idx = Index(pl)
+        val idx = idx1(pl)
 
         // 자주 가는 곳: 칸마다 사진을 찍은 날 수
+        val fg = Grid<Unit>(0.01, 0.02, emptyList()) { 0.0 to 0.0 }
         val days = HashMap<Long, HashSet<Long>>()
-        fun day(lat: Double, lon: Double, t: Long) { if (t > 0) days.getOrPut(key(ca(lat), cb(lon))) { HashSet() } += Math.floorDiv(t + tz, 86_400_000L) }
+        fun day(lat: Double, lon: Double, t: Long) { if (t > 0) days.getOrPut(key(fg.a(lat), fg.b(lon))) { HashSet() } += dayOf(t, tz) }
         gps.forEach { day(it.lat, it.lon, it.taken) }; pl.forEach { day(it.lat, it.lon, it.taken) }
         val freq = days.filterValues { it.size >= FREQ_DAYS }.keys
-        fun frequent(s: Spot): Boolean { val a = ca(s.lat); val b = cb(s.lon); for (i in -1..1) for (j in -1..1) if (key(a + i, b + j) in freq) return true; return false }
+        fun frequent(s: Spot): Boolean { val a = fg.a(s.lat); val b = fg.b(s.lon); for (i in -1..1) for (j in -1..1) if (key(a + i, b + j) in freq) return true; return false }
 
-        class Pick(val folder: String, val why: String, val sure: Boolean)
-        /** 이 사진들과 같은 곳(1km) 사진이 든 폴더: window 안에 찍은 것이 있으면 확실, anyTime 이면 다른 때 것도 봄 */
-        fun pick(set: List<Spot>, window: Long, anyTime: Boolean): Pick? {
-            val same = HashMap<String, HashSet<Placed>>(); val any = HashMap<String, HashSet<Placed>>()
-            for (s in set) for (p in idx.near(s.lat, s.lon)) {
-                any.getOrPut(p.folder) { HashSet() } += p
-                if (s.taken > 0 && p.taken > 0 && abs(s.taken - p.taken) <= window) same.getOrPut(p.folder) { HashSet() } += p
-            }
-            fun best(m: Map<String, Set<Placed>>, min: Int): Pair<String, Int>? {
-                val r = m.entries.map { it.key to it.value.size }.sortedByDescending { it.second }
-                val f = r.firstOrNull() ?: return null
-                val second = r.getOrNull(1)?.second ?: 0
-                return if (f.second >= min && f.second >= 2 * second) f else null   // 두 폴더가 비슷하면 고르지 않음
-            }
+        fun best(m: Map<String, Int>, min: Int): Pair<String, Int>? {
+            val r = m.entries.map { it.key to it.value }.sortedByDescending { it.second }
+            val f = r.firstOrNull() ?: return null
+            val second = r.getOrNull(1)?.second ?: 0
+            return if (f.second >= min && f.second >= 2 * second) f else null   // 두 폴더가 비슷하면 고르지 않음
+        }
+        /** 이 사진들과 같은 때(window) 같은 곳(1km) 사진이 든 폴더 */
+        fun same(set: List<Spot>, window: Long): Pair<String, String>? {
+            val m = HashMap<String, HashSet<Placed>>()
+            for (s in set) for (p in idx.near(s.lat, s.lon, NEAR_M))
+                if (s.taken > 0 && p.taken > 0 && abs(s.taken - p.taken) <= window) m.getOrPut(p.folder) { HashSet() } += p
             val w = if (window >= 86_400_000L) "${window / 86_400_000L}일" else "${window / 3_600_000L}시간"
-            best(same, 2)?.let { return Pick(it.first, "같은 때(${w} 안) 같은 곳(1km 안)에서 찍은 사진이 이 폴더에 ${it.second}장 있음", true) }
-            return null
+            val b = best(m.mapValues { it.value.size }, 2) ?: return null
+            return b.first to "같은 때(${w} 안) 같은 곳(1km 안)에서 찍은 사진이 이 폴더에 ${b.second}장 있음"
         }
         fun runs(list: List<Spot>, gap: Long, dist: Double): List<List<Spot>> {
             val out = ArrayList<List<Spot>>(); var cur = ArrayList<Spot>()
@@ -107,22 +123,99 @@ object Learn {
             if (cur.isNotEmpty()) out += cur
             return out
         }
-        fun make(set: List<Spot>, folder: String?, why: String, sure: Boolean) =
-            Plan(set.map { it.id }, folder, set.first().taken, set.last().taken, set.map { it.lat }.average(), set.map { it.lon }.average(), why, sure)
+        fun make(kind: Int, set: List<Spot>, folder: String?, cands: List<String>, why: String, sure: Boolean, d: List<Day> = emptyList(), rule: Long = 0) =
+            Plan(kind, set.map { it.id }, folder, cands, set.first().taken, set.last().taken, set.map { it.lat }.average(), set.map { it.lon }.average(), why, sure, d, rule)
 
         val out = ArrayList<Plan>()
+        val used = HashSet<Long>()
+        // ② 같은 때 같은 곳
         val (home, away) = gps.partition { frequent(it) }
-        // 자주 가는 곳: 그날 그곳(6시간 안, 1km 안)의 사진 한 무더기씩
-        for (run in runs(home, SAME_DAY, NEAR_M)) pick(run, SAME_DAY, false)?.let { out += make(run, it.folder, it.why, it.sure) }
-        // 그 밖의 곳: 여행·답사 한 묶음씩
-        for (trip in runs(away, GAP, TRIP_M)) {
-            val p = pick(trip, SAME_TRIP, true)
-            when {
-                p != null -> out += make(trip, p.folder, p.why, p.sure)
-                newFolders && trip.size >= NEW_MIN -> out += make(trip, null, "날짜와 곳이 이어지는 사진 ${trip.size}장 — 같은 여행·답사로 보임. 이 곳 사진이 든 폴더는 없음", false)
+        for (run in runs(home, SAME_DAY, NEAR_M)) same(run, SAME_DAY)?.let { (f, why) -> out += make(SAME, run, f, listOf(f), why, true); run.forEach { used += it.id } }
+        for (trip in runs(away, GAP, TRIP_M)) same(trip, SAME_TRIP)?.let { (f, why) -> out += make(SAME, trip, f, listOf(f), why, true); trip.forEach { used += it.id } }
+
+        // ③ 곳 규칙: 가장 가까운 규칙 하나에, 한 달씩
+        if (rules.isNotEmpty()) {
+            val rg = Grid(0.015, 0.03, rules) { it.lat to it.lon }
+            val byRule = HashMap<Pair<Long, Int>, ArrayList<Spot>>()
+            val ruleOf = rules.associateBy { it.id }
+            val at = HashMap<Long, List<Placed>>()   // 규칙마다 그 곳 둘레의 규칙 폴더 사진
+            for (s in gps) {
+                if (s.id in used) continue
+                val r = rg.near(s.lat, s.lon, RULE_M).minByOrNull { meters(s.lat, s.lon, it.lat, it.lon) } ?: continue
+                val d = LocalDate.ofEpochDay(dayOf(s.taken, tz))
+                byRule.getOrPut(r.id to d.year * 12 + d.monthValue) { ArrayList() } += s
+            }
+            for ((k, set) in byRule) {
+                val r = ruleOf.getValue(k.first)
+                val dl = set.groupBy { dayOf(it.taken, tz) }.toSortedMap().map { (dk, ss) ->
+                    var pick: String? = null; var note: String
+                    if (r.folders.size == 1) { pick = r.folders[0]; note = "규칙" }
+                    else {
+                        val m = HashMap<String, Int>()
+                        for (p in at.getOrPut(r.id) { pl.filter { it.folder in r.folders && meters(r.lat, r.lon, it.lat, it.lon) <= RULE_M } })
+                            if (p.taken > 0 && ss.any { abs(it.taken - p.taken) <= SAME_TRIP }) m[p.folder] = (m[p.folder] ?: 0) + 1
+                        val b = best(m, 1)
+                        if (b != null) { pick = b.first; note = "±7일 안 같은 곳 사진 ${b.second}장" } else note = "고르세요"
+                    }
+                    Day(dk, ss.map { it.id }, pick, note, ss.map { it.lat }.average(), ss.map { it.lon }.average())
+                }
+                val all = dl.all { it.pick != null }
+                val why = if (r.folders.size == 1) "곳 규칙: 이 곳(1.5km 안) 사진은 이 폴더로"
+                          else "곳 규칙: 이 곳(1.5km 안) 사진은 ${r.folders.size}개 폴더 가운데 하나로 — 날짜마다 고름"
+                out += make(RULE, set, if (r.folders.size == 1) r.folders[0] else null, r.folders, why, all, dl, r.id)
+                set.forEach { used += it.id }
             }
         }
+
+        // ④ 여행: 처음 가 보는 곳이 이어짐
+        val known = Grid(0.3, 0.6, gps.map { it.lat to it.lon to it.taken } + pl.map { it.lat to it.lon to it.taken }) { it.first }
+        fun isNew(s: Spot, before: Long) = known.near(s.lat, s.lon, NEW_M).none { it.second in 1 until before }
+        for (chain in runs(away.filter { it.id !in used }, GAP, TOUR_M)) {
+            if (chain.size < TOUR_MIN) continue
+            val start = chain.first().taken
+            val fresh = chain.map { isNew(it, start) }
+            val a = fresh.indexOf(true); val b = fresh.lastIndexOf(true)
+            if (a < 0) continue
+            val trip = chain.subList(a, b + 1)                        // 앞뒤의 아는 곳(동네 등)은 뺌
+            val n = fresh.subList(a, b + 1).count { it }
+            val dl = trip.groupBy { dayOf(it.taken, tz) }.toSortedMap()
+            if (trip.size < TOUR_MIN || dl.size < 2 || n < NEW_SHARE * trip.size) continue
+            val dd = dl.map { (dk, ss) -> Day(dk, ss.map { it.id }, null, "", ss.map { it.lat }.average(), ss.map { it.lon }.average()) }
+            out += make(TRIP, trip, null, emptyList(), "처음 가 보는 곳(앞서 30km 안에서 찍은 사진 없음) 사진 ${trip.size}장이 ${dl.size}일 이어짐 — 여행으로 보임", false, dd)
+        }
         return out.sortedByDescending { it.to }
+    }
+
+    /**
+     * 곳↔폴더 짝 후보 찾기: 내 폴더 사진을 1km 칸으로 모아, 한 곳의 사진이 몇 개 폴더에 주로 들어 있으면 후보.
+     *   이 곳 사진 5장·2일 넘게, 행사 폴더(찍은 기간 30일 안)는 셈에서 뺌, 폴더마다 3장·15% 넘게, 고른 폴더들이 70% 넘게 차지
+     *   이미 규칙(또는 '아니에요')이 있는 곳 둘레 1.5km 는 건너뜀
+     */
+    fun pairs(placed: List<Placed>, near: List<Pair<Double, Double>>, tz: Long = 0): List<Haunt> {
+        val pl = placed.filter { it.has && it.taken > 0 }
+        val span = pl.groupBy { it.folder }.mapValues { (_, v) -> v.maxOf { it.taken } - v.minOf { it.taken } }
+        val pool = pl.filter { (span[it.folder] ?: 0) > 30 * 86_400_000L }
+        val g = idx1(pool)
+        val cells = g.m.entries.sortedByDescending { it.value.size }
+        val taken = HashSet<Long>()
+        val out = ArrayList<Haunt>()
+        for ((k, _) in cells) {
+            if (k in taken) continue
+            val x = k / 10_000_000 - 2_000_000; val y = k % 10_000_000 - 2_000_000
+            val group = ArrayList<Placed>()
+            for (i in -1..1) for (j in -1..1) { val kk = key(x + i, y + j); if (kk !in taken) { g.m[kk]?.let { group += it; taken += kk } } }
+            val days = group.map { dayOf(it.taken, tz) }.toSet().size
+            if (group.size < 5 || days < 2) continue
+            val lat = group.map { it.lat }.average(); val lon = group.map { it.lon }.average()
+            if (near.any { meters(lat, lon, it.first, it.second) <= RULE_M }) continue
+            val counts = group.groupingBy { it.folder }.eachCount().entries.sortedByDescending { it.value }
+                .filter { it.value >= 3 && it.value >= 0.15 * group.size }.map { it.key to it.value }
+            if (counts.isEmpty() || counts.sumOf { it.second } < 0.7 * group.size) continue
+            val keep = counts.map { it.first }.toSet()
+            val sample = group.filter { it.folder in keep }.sortedByDescending { it.taken }.let { s -> keep.flatMap { f -> s.filter { it.folder == f }.take(2) } }
+            out += Haunt(lat, lon, counts, group.size, days, group.minOf { it.taken }, group.maxOf { it.taken }, sample)
+        }
+        return out.sortedByDescending { it.total }
     }
 
     /** 폴더 이름으로 못 쓰는 글자를 뺌 */

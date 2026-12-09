@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import android.provider.Settings
 import android.util.Size
 import android.view.View
@@ -28,8 +29,9 @@ import java.util.concurrent.Executors
 /**
  * 사진 정리 화면: 카메라 폴더의 사진을 "찍은 곳"으로 내 폴더에 나눠 담기.
  *   위: 지금 할 일 하나 (살펴보기 / 제안 확인)
- *   가운데: 묶음마다 카드 — 어느 폴더로 · 왜(근거) · 사진 · [옮기기] [다른 폴더] [아니에요]. 사진을 누르면 묶음 전체를 보고 뺄 사진을 고름
- *   아래: 설정 (새로 찍는 사진 자동 살펴보기 · 견줄 폴더 · 옮긴 사진 되돌리기)
+ *   가운데: 곳↔폴더 짝 확인 카드, 묶음마다 카드 — 어느 폴더로 · 왜(근거) · 지금 자리(휴대폰·서버) · 날짜마다 사진 한 줄
+ *          (+N 을 누르면 그날 전체, ✕ 는 그 사진 빼기, 사진을 누르면 크게 보기) · [옮기기] [다른 폴더] [아니에요]
+ *   아래: 설정 (곳 규칙 · 새로 찍는 사진 자동 살펴보기 · 견줄 폴더 · 옮긴 사진 되돌리기)
  */
 class SortActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(Ui.wrap(base)) }
@@ -40,6 +42,9 @@ class SortActivity : Activity() {
     private val thumbs = Executors.newFixedThreadPool(3)
     private var busy: String? = null          // 살펴보는 중·옮기는 중일 때 위에 보이는 글
     private var groups: List<Sort.Group> = emptyList()
+    private var pairs: List<Sort.Place> = emptyList()           // 곳↔폴더 짝 후보
+    private var srv: Map<Long, Pair<String, Boolean>> = emptyMap()   // 사진 → 서버 자리
+    private val opened = HashSet<String>()     // 펼친 날 (묶음+날)
     private var camN = -1                     // 카메라 폴더 사진 수
     private var showSettings = false
     @Volatile private var quit = false
@@ -68,8 +73,10 @@ class SortActivity : Activity() {
             val stale = try { Sort.dropStale(this) } catch (e: Throwable) { false }
             if (stale) runOnUiThread { toast("나누는 기준이 바뀌어 예전 제안을 지웠습니다. 다시 살펴보세요") }
             val g = try { Sort.groups(this) } catch (e: Throwable) { emptyList() }
+            val p = try { Sort.places(this, 0) } catch (e: Throwable) { emptyList() }
+            val sv = try { Sort.serverOf(this, g.flatMap { x -> x.entries.map { it.id } }) } catch (e: Throwable) { emptyMap() }
             val k = try { Sort.cameraCount(this) } catch (e: Throwable) { -1 }
-            runOnUiThread { groups = g; camN = k; if (!isFinishing) build() }
+            runOnUiThread { groups = g; pairs = p; srv = sv; camN = k; if (!isFinishing) build() }
         } } catch (e: Exception) {}
     }
 
@@ -91,20 +98,26 @@ class SortActivity : Activity() {
         iv.tag = uri
         thumbs.execute { val b = try { contentResolver.loadThumbnail(uri, Size(240, 240), null) } catch (x: Exception) { null }; if (b != null) runOnUiThread { if (!isFinishing && iv.tag == uri) iv.setImageBitmap(b) } }
     }
-    /** 사진 묶음 미리보기: 한 줄에 4장, 두 줄까지 */
-    private fun preview(entries: List<Sort.Entry>, onTap: () -> Unit): View {
+    private fun uriOf(id: Long) = android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+    /** 보기 사진 한 줄 (4장까지) */
+    private fun preview(ids: List<Long>): View {
         val gap = ui.dp(6)
         val size = (resources.displayMetrics.widthPixels - ui.dp(64) - gap * 3) / 4
-        val col = ui.col()
-        for (rowE in entries.take(8).chunked(4)) {
-            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            rowE.forEachIndexed { i, e ->
-                r.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true; contentDescription = e.name
-                    layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap }; setOnClickListener { onTap() }; thumb(this, e.uri) })
-            }
-            col.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, gap, 0, 0) }
+        ids.take(4).forEachIndexed { i, id ->
+            r.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true
+                layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap }; thumb(this, uriOf(id)) })
         }
-        return col
+        return r
+    }
+    /** 폴더 여럿 고르기 (pre = 미리 고른 것) */
+    private fun pickFolders(title: String, pre: List<String>, onOk: (List<String>) -> Unit) {
+        val fs = (st.folders + pre).toSortedSet(compareBy { it.lowercase() }).toList()
+        val on = BooleanArray(fs.size) { fs[it] in pre }
+        AlertDialog.Builder(this).setTitle(title)
+            .setMultiChoiceItems(fs.map { it.trimEnd('/').removePrefix("DCIM/") }.toTypedArray(), on) { _, i, v -> on[i] = v }
+            .setPositiveButton("정하기") { _, _ -> val sel = fs.filterIndexed { i, _ -> on[i] }; if (sel.isEmpty()) toast("폴더를 하나 넘게 고르세요") else onOk(sel) }
+            .setNegativeButton("그만", null).show()
     }
 
     // ---------- 권한 ----------
@@ -143,13 +156,16 @@ class SortActivity : Activity() {
             Sort.run(this, { quit || halt }) { k, t -> say("사진의 찍은 곳을 읽는 중  ${n(k)} / ${n(t)}장\n(처음 한 번만 오래 걸립니다)") }.msg
         }
     }
-    private fun moveGroup(g: Sort.Group, to: String = g.dst) {
+    /** to = null 이면 사진마다 고른 곳으로 (곳 규칙 카드) */
+    private fun moveGroup(g: Sort.Group, to: String? = if (g.kind == Learn.RULE) null else g.dst) {
         if (!Sort.allowed()) { askAllFiles(); return }
+        val dsts = if (to != null) setOf(to) else g.entries.map { it.dst }.filter { it.isNotEmpty() }.toSet()
+        if (dsts.isEmpty()) { toast("날짜마다 폴더를 먼저 고르세요"); return }
         work("옮기는 중…") {
             val (ok, bad) = Sort.acceptGroup(this, g, to)
-            if (ok > 0 && to !in st.folders) st.folders = st.folders + to   // 새로 만든 폴더도 앞으로 견줌
+            if (ok > 0) { val f = st.folders; if (!f.containsAll(dsts)) st.folders = f + dsts }   // 새로 만든 폴더도 앞으로 견줌
             BackupSchedule.soon(this, 5_000)
-            "${Learn.leaf(to)} 폴더로 ${n(ok)}장 옮김" + if (bad > 0) " · 못 옮김 ${n(bad)}장 (설정 › 옮기지 못한 사진)" else ""
+            dsts.joinToString(" · ") { Learn.leaf(it) } + " 폴더로 ${n(ok)}장 옮김" + if (bad > 0) " · 못 옮김 ${n(bad)}장 (설정 › 옮기지 못한 사진)" else ""
         }
     }
 
@@ -163,10 +179,10 @@ class SortActivity : Activity() {
         val (title, desc, btn) = when {
             !canRead() || !canLocate() -> Triple("사진과 찍은 곳을 읽을 권한이 필요합니다", "사진 안의 위치 정보(GPS)로 어느 폴더에 갈지 찾습니다. 사진은 휴대폰 밖으로 나가지 않습니다.", "권한 주기")
             busy != null -> Triple(busy!!, "화면을 열어 두세요. 멈춰도 읽은 데까지는 남습니다.", if (busy!!.startsWith("사진의 찍은 곳")) "멈추기" else "")
-            nSug > 0 -> Triple("제안 ${groups.size}묶음 · ${n(nSug)}장", "묶음마다 근거를 보고 [옮기기]나 [아니에요]를 누르세요. 사진을 누르면 묶음 전체를 보고 뺄 사진을 고를 수 있습니다.", "")
+            nSug > 0 -> Triple("제안 ${groups.size}묶음 · ${n(nSug)}장", "묶음마다 근거를 보고 [옮기기]나 [아니에요]를 누르세요. 날마다 첫 줄만 보입니다 — +N 은 그날 전체, ✕ 는 그 사진 빼기, 사진을 누르면 크게 보기.", "")
             st.lastRun > 0 -> Triple("제안할 것이 없습니다", st.lastMsg + "  (" + time(st.lastRun) + ")", "다시 살펴보기")
             else -> Triple("카메라 폴더의 사진 " + (if (camN >= 0) "${n(camN)}장을" else "을") + " 내 폴더로",
-                "찍은 곳(사진 안의 GPS)으로 나눕니다.\n· 같은 때 같은 곳 사진이 이미 든 폴더가 있으면 그 폴더\n· 맞는 폴더가 없는 사진(여행 등)은 그대로 둠 — 곳별로는 장소 탭에서\n· 위치가 없거나 애매한 사진도 그대로 둠\n살펴보기만 하고, 옮기는 것은 직접 누를 때만.", "살펴보기")
+                "찍은 곳(사진 안의 GPS)으로 나눕니다.\n· 같은 때 같은 곳 사진이 이미 든 폴더가 있으면 그 폴더\n· 내가 정한 곳 규칙(예: 연구소 → 연구소 폴더)\n· 처음 가 본 곳이 이어지면 여행 폴더 하나\n· 위치가 없거나 애매한 사진은 그대로 둠\n살펴보기만 하고, 옮기는 것은 직접 누를 때만.", "살펴보기")
         }
         val kids = arrayListOf<View>(
             ui.label(title, 18f, if (busy != null) ui.accent else ui.text, bold = true).apply { tag = "state"; setPadding(0, ui.dp(10), 0, 0) },
@@ -176,7 +192,12 @@ class SortActivity : Activity() {
         }.apply { textSize = 16f; layoutParams = ui.lp().apply { bottomMargin = ui.dp(10) } }
         body.addView(card(*kids.toTypedArray()))
 
-        // 가운데: 묶음 카드
+        // 가운데: 곳↔폴더 짝 확인 (한 번에 3곳까지), 묶음 카드
+        if (pairs.isNotEmpty() && busy == null) {
+            body.addView(head("곳 ↔ 폴더 짝 확인 — 맞다고 하면 앞으로 그 곳 사진을 그 폴더로 제안" + if (pairs.size > 3) " (${pairs.size}곳 가운데 3곳)" else ""))
+            for (p in pairs.take(3)) body.addView(pairCard(p))
+        }
+        if (groups.isNotEmpty()) body.addView(head("옮길 곳 제안"))
         for (g in groups) body.addView(groupCard(g))
         if (nSug > 0 && busy == null) {
             body.addView(ui.label(st.lastMsg, 12.5f, ui.sub).apply { setPadding(ui.dp(4), ui.dp(12), ui.dp(4), 0) })
@@ -194,21 +215,56 @@ class SortActivity : Activity() {
             "나누는 기준 · 견줄 폴더 · 새로 찍는 사진 자동 살펴보기 " + (if (st.on) "켜짐" else "꺼짐") + "  ›") { showSettings = true; build() }).apply { layoutParams = ui.lp(top = 20) })
     }
 
-    /** 묶음 하나: 어느 폴더로 · 언제 · 왜 · 사진 · [옮기기] [다른 폴더] [아니에요] */
+    /** 짝 후보 하나: 이 곳 사진이 주로 든 폴더들 · [맞아요] [다른 폴더] [아니에요] */
+    private fun pairCard(p: Sort.Place): View = card(
+        ui.label("「${p.name.ifEmpty { "이름 모를 곳" }}」에서 찍은 사진", 16f, ui.text, bold = true).apply { setPadding(0, ui.dp(10), 0, 0) },
+        ui.label("둘레 1.5km · ${n(p.total)}장 · ${p.days}일 · ${span(p.from, p.to)}", 12.5f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) },
+        ui.label("주로 든 폴더: " + p.folders.zip(p.counts).joinToString(" · ") { (f, k) -> "${Learn.leaf(f)} ${n(k)}장" }, 14f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0) },
+        ui.label("맞다고 하면, 앞으로 이 곳에서 찍은 카메라 사진을 " + (if (p.folders.size > 1) "이 폴더들 가운데 하나로 날짜마다 골라" else "이 폴더로") + " 제안합니다.", 12.5f, ui.sub).apply { setPadding(0, ui.dp(4), 0, 0) },
+        preview(p.sample),
+        ui.row(small("맞아요", true) { Sort.setRule(this, p.id, p.folders); toast("곳 규칙을 만들었습니다 — 다시 살펴봅니다"); scan() }.apply { layoutParams = ui.lp(0, weight = 1f) },
+            small("다른 폴더") { pickFolders("이 곳 사진을 넣을 폴더 (여럿 고를 수 있음)", p.folders) { sel -> Sort.setRule(this, p.id, sel); toast("곳 규칙을 만들었습니다 — 다시 살펴봅니다"); scan() } }
+                .apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } },
+            small("아니에요") { Sort.dropRule(this, p.id); reload() }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
+            .apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) })
+
+    private fun where(e: Sort.Entry) = e.dst.trimEnd('/').ifEmpty { "(아직 안 고름)" }
+    private fun server(e: Sort.Entry) = srv[e.id]?.let { (p, ok) -> "서버   " + p.trimEnd('/').ifEmpty { "?" } + if (ok) " (백업됨)" else " (백업 안 됨)" } ?: "서버   (백업 안 됨)"
+
+    /** 묶음 하나: 어느 폴더로 · 언제 · 왜 · 지금 자리 · 날짜마다 사진 · 단추 */
     private fun groupCard(g: Sort.Group): View {
         val c = g.entries.size
-        val name = if (g.isNew) "새 폴더 「${g.title}」(으)로" else "「${g.title}」 폴더로"
-        return card(
+        val name = when (g.kind) {
+            Learn.TRIP -> "새 폴더 「${g.title}」(으)로"
+            Learn.RULE -> "「${g.title}」"
+            else -> "「${g.title}」 폴더로"
+        }
+        val kids = arrayListOf<View>(
             ui.label("$name   ${n(c)}장", 16f, ui.text, bold = true).apply { setPadding(0, ui.dp(10), 0, 0) },
             ui.label(span(g.from, g.to), 12.5f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) },
-            ui.label("근거: " + g.why, 13f, if (g.sure) ui.accent else ui.text).apply { setPadding(0, ui.dp(6), 0, 0) },
-            days(g),
-            preview(g.entries) { all(g) },
-            ui.label((if (c > 8) "+ ${n(c - 8)}장 더  ·  " else "") + "사진을 누르면 날짜별로 전체를 보고 뺄 사진을 고를 수 있음", 12.5f, ui.sub).apply { setPadding(0, ui.dp(6), 0, ui.dp(8)); setOnClickListener { all(g) } },
-            ui.row(small("옮기기", true) { moveGroup(g) }.apply { layoutParams = ui.lp(0, weight = 1f) },
-                small(if (g.isNew) "이름 바꾸기" else "다른 폴더") { other(g) }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } },
+            ui.label("근거: " + g.why, 13f, if (g.sure) ui.accent else ui.text).apply { setPadding(0, ui.dp(6), 0, 0) })
+        // 지금 자리: 휴대폰 → 옮길 곳, 서버
+        val to = if (g.kind == Learn.RULE && g.cands.size > 1) g.cands.joinToString(" / ") { Learn.leaf(it) } + " (날짜마다)" else g.dst.trimEnd('/')
+        val sv = g.entries.mapNotNull { srv[it.id] }
+        val done = sv.count { it.second }
+        val path = sv.groupingBy { it.first.trimEnd('/') }.eachCount().maxByOrNull { it.value }?.key.orEmpty()
+        val srvLine = when {
+            done == 0 -> "서버   (백업 안 됨)"
+            done == c -> "서버   ${path.ifEmpty { "?" }} (백업됨)"
+            else -> "서버   ${path.ifEmpty { "?" }} (백업됨 ${n(done)}장 · 안 됨 ${n(c - done)}장)"
+        }
+        kids += ui.col(ui.label("휴대폰 ${Learn.WATCH.trimEnd('/')} → $to", 12.5f, ui.text), ui.label(srvLine, 12.5f, ui.sub))
+            .apply { background = ui.round(ui.bg, 8); setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6)); layoutParams = ui.lp(top = 8) }
+        for ((label, l) in byDay(g.entries)) kids += daySection(g, label, l)
+        val picked = g.entries.count { it.dst.isNotEmpty() }
+        kids += when (g.kind) {
+            Learn.RULE -> ui.row(small(if (picked == 0) "폴더를 고르세요" else if (picked == c) "고른 대로 옮기기" else "고른 ${n(picked)}장 옮기기", true) { moveGroup(g) }.apply { layoutParams = ui.lp(0, weight = 2f) },
                 small("아니에요") { Sort.dismiss(this, g.entries.map { it.id }); reload() }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
-                .apply { setPadding(0, 0, 0, ui.dp(10)) })
+            else -> ui.row(small(if (g.isNew) "만들고 옮기기" else "옮기기", true) { moveGroup(g) }.apply { layoutParams = ui.lp(0, weight = 1f) },
+                small(if (g.isNew) "이름·폴더" else "다른 폴더") { other(g) }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } },
+                small("아니에요") { Sort.dismiss(this, g.entries.map { it.id }); reload() }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
+        }.apply { setPadding(0, ui.dp(12), 0, ui.dp(10)) }
+        return card(*kids.toTypedArray())
     }
 
     private val dayFmt = SimpleDateFormat("M월 d일 (E)", Locale.KOREA)
@@ -217,33 +273,112 @@ class SortActivity : Activity() {
     private fun byDay(l: List<Sort.Entry>): List<Pair<String, List<Sort.Entry>>> =
         l.groupBy { if (it.taken > 0) dayKey.format(Date(it.taken)) else "" }.entries.sortedBy { it.key }.map { (k, v) -> (if (k.isEmpty()) "날짜 모름" else dayFmt.format(Date(v.first().taken))) to v }
 
-    /** 카드 안의 날짜 목록: 날마다 장수와 [빼기] — 누르면 그날 사진은 이 묶음에서 빠지고 카메라 폴더에 그대로 */
-    private fun days(g: Sort.Group): View {
-        val col = ui.col().apply { setPadding(0, ui.dp(6), 0, 0) }
-        val ds = byDay(g.entries)
-        if (ds.size < 2) return col
-        for ((label, l) in ds) col.addView(ui.row(
-            ui.label("$label   ${n(l.size)}장", 14f, ui.text).apply { layoutParams = ui.lp(0, weight = 1f) },
-            small("빼기") {
-                Sort.dismiss(this, l.map { it.id }); toast("$label ${n(l.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload()
-            }.apply { layoutParams = LinearLayout.LayoutParams(ui.dp(72), -2) }).apply { setPadding(0, ui.dp(3), 0, ui.dp(3)) })
+    /**
+     * 하루치: 머리줄(날짜 · 장수 · 도시 [빼기]), 곳 규칙이면 폴더 단추, 사진 한 줄(4장 — 넘으면 넷째 칸에 +N, 누르면 그날 전체).
+     * 사진의 ✕ 는 그 사진만 빼기, 사진을 누르면 크게 보기.
+     */
+    private fun daySection(g: Sort.Group, label: String, l: List<Sort.Entry>): View {
+        val key = g.key + label
+        val open = key in opened
+        val col = ui.col().apply { setPadding(0, ui.dp(10), 0, 0) }
+        val tag = if (g.kind == Learn.TRIP) l.firstOrNull { it.tag.isNotEmpty() }?.tag.orEmpty() else ""
+        col.addView(ui.row(
+            ui.label("$label · ${n(l.size)}장" + (if (tag.isNotEmpty()) " · $tag" else ""), 14f, ui.text, bold = true).apply {
+                layoutParams = ui.lp(0, weight = 1f); setOnClickListener { if (!opened.remove(key)) opened += key; build() } },
+            small("빼기") { Sort.dismiss(this, l.map { it.id }); toast("$label ${n(l.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() }
+                .apply { layoutParams = LinearLayout.LayoutParams(ui.dp(64), -2) }))
+        if (g.kind == Learn.RULE) {
+            val cur = l.first().dst
+            val chips = ui.row().apply { setPadding(0, ui.dp(4), 0, 0) }
+            g.cands.forEachIndexed { i, f ->
+                chips.addView(small((if (f == cur) "✓ " else "") + Learn.leaf(f), f == cur) {
+                    Sort.pickDay(this, l.map { it.id }, if (f == cur) "" else f); reload()
+                }.apply { layoutParams = ui.lp(0, weight = 1f).apply { if (i > 0) leftMargin = ui.dp(6) } })
+            }
+            col.addView(chips)
+            val note = l.first().tag
+            if (note.isNotEmpty() && note != "규칙") col.addView(ui.label(if (cur.isEmpty()) "근거 없음 — 폴더를 골라 주세요" else if (note == "고르세요") "직접 고름" else "미리 고름: $note", 12f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) })
+        }
+        val gap = ui.dp(5)
+        val size = (resources.displayMetrics.widthPixels - ui.dp(64) - gap * 3) / 4
+        val show = if (open || l.size <= 4) l else l.take(4)
+        for (rowE in show.chunked(4)) {
+            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            rowE.forEachIndexed { i, e ->
+                val idx = l.indexOf(e)
+                val more = !open && l.size > 4 && i == 3
+                val cell = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap } }
+                cell.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true; contentDescription = e.name; thumb(this, e.uri)
+                    setOnClickListener { if (more) { opened += key; build() } else viewer(g, l, idx) } }, FrameLayout.LayoutParams(-1, -1))
+                if (more) cell.addView(TextView(this).apply {
+                    text = "+${n(l.size - 3)}"; textSize = 18f; setTextColor(android.graphics.Color.WHITE); gravity = android.view.Gravity.CENTER
+                    background = ui.round(0x99000000.toInt(), 6); setOnClickListener { opened += key; build() }
+                }, FrameLayout.LayoutParams(-1, -1))
+                else cell.addView(TextView(this).apply {
+                    text = "✕"; textSize = 12f; setTextColor(android.graphics.Color.WHITE); gravity = android.view.Gravity.CENTER
+                    background = ui.round(0xAA000000.toInt(), 12); contentDescription = "이 사진 빼기"
+                    setOnClickListener { Sort.dismiss(this@SortActivity, listOf(e.id)); toast("${e.name} 뺌 (카메라 폴더에 그대로)"); reload() }
+                }, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), android.view.Gravity.TOP or android.view.Gravity.END).apply { topMargin = ui.dp(3); rightMargin = ui.dp(3) })
+                r.addView(cell)
+            }
+            col.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
+        }
+        if (open && l.size > 4) col.addView(ui.label("접기 ▲", 12.5f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0); setOnClickListener { opened.remove(key); build() } })
         return col
     }
 
-    /** 이름 바꾸기(새 폴더) 또는 다른 폴더 고르기 */
+    /** 크게 보기: 두 손가락·두 번 눌러 키움, 옆으로 밀면 그날 앞·뒤 사진, 위에 지금 자리 */
+    private fun viewer(g: Sort.Group, day: List<Sort.Entry>, start: Int) {
+        val list = day.toMutableList()
+        var i = start
+        var changed = false
+        val d = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
+        val zv = PeekView(this).apply { setBackgroundColor(android.graphics.Color.BLACK) }
+        val info = TextView(this).apply { setTextColor(android.graphics.Color.WHITE); textSize = 13f; setBackgroundColor(0x99000000.toInt()); setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12)); setLineSpacing(0f, 1.15f) }
+        fun show() {
+            val e = list[i]
+            zv.setImageDrawable(null); zv.tag = e.uri
+            info.text = "${e.name}   (${i + 1}/${list.size})\n휴대폰 ${Learn.WATCH.trimEnd('/')} → ${where(e)}\n${server(e)}"
+            thumbs.execute {
+                val b = try { contentResolver.loadThumbnail(e.uri, Size(2048, 2048), null) } catch (x: Exception) { null }
+                if (b != null) runOnUiThread { if (zv.tag == e.uri) zv.setImageBitmap(b) }
+            }
+        }
+        val bar = ui.row(
+            ui.button("이 사진 빼기", primary = false) {
+                val e = list.removeAt(i); Sort.dismiss(this, listOf(e.id)); changed = true; toast("${e.name} 뺌 (카메라 폴더에 그대로)")
+                if (list.isEmpty()) d.dismiss() else { i = i.coerceAtMost(list.size - 1); show() }
+            }.apply { layoutParams = ui.lp(0, weight = 1f) },
+            ui.button("닫기") { d.dismiss() }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(8) } })
+            .apply { setBackgroundColor(0x99000000.toInt()); setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(16)) }
+        zv.onSwipe = { k -> val j = i + k; if (j in list.indices) { i = j; show() } }
+        zv.onTap = { val v = if (info.visibility == View.VISIBLE) View.GONE else View.VISIBLE; info.visibility = v; bar.visibility = v }
+        d.setContentView(FrameLayout(this).apply {
+            addView(zv, FrameLayout.LayoutParams(-1, -1))
+            addView(info, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP))
+            addView(bar, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
+        })
+        d.setOnDismissListener { if (changed) reload() }
+        d.show()
+        show()
+    }
+
+    /** 이름·폴더 바꾸기(새 폴더) 또는 다른 폴더 고르기 */
     private fun other(g: Sort.Group) {
-        if (g.isNew) {
+        val fs = st.folders.sortedBy { it.lowercase() }
+        fun rename() {
             val e = ui.input("폴더 이름", g.title)
             AlertDialog.Builder(this).setTitle("새 폴더 이름").setMessage("DCIM 아래에 만듭니다 (갤러리에 앨범으로 보임)")
                 .setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
                 .setPositiveButton("바꾸기") { _, _ -> val f = Learn.clean(e.text.toString()); if (f.isEmpty()) toast("폴더 이름을 적어 주세요") else { Sort.renameGroup(this, g, f); reload() } }
                 .setNegativeButton("그만", null).show()
-            return
         }
-        val fs = st.folders.sortedBy { it.lowercase() }
+        val names = fs.map { it.trimEnd('/').removePrefix("DCIM/") }
+        val items = if (g.isNew) listOf("✎ 새 폴더 이름 바꾸기") + names else names + "＋ 새 폴더 만들기"
         AlertDialog.Builder(this).setTitle("어느 폴더로 옮길까요? (${n(g.entries.size)}장)")
-            .setItems((fs.map { it.trimEnd('/').removePrefix("DCIM/") } + "＋ 새 폴더 만들기").toTypedArray()) { _, i ->
-                if (i < fs.size) moveGroup(g, fs[i]) else {
+            .setItems(items.toTypedArray()) { _, k ->
+                if (g.isNew) { if (k == 0) rename() else moveGroup(g, fs[k - 1]); return@setItems }
+                if (k < fs.size) moveGroup(g, fs[k]) else {
                     val e = ui.input("폴더 이름", SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(Date(g.from)) + " ")
                     AlertDialog.Builder(this).setTitle("새 폴더").setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
                         .setPositiveButton("만들고 옮기기") { _, _ -> val f = Learn.clean(e.text.toString()); if (f.isEmpty()) toast("폴더 이름을 적어 주세요") else moveGroup(g, "DCIM/$f/") }
@@ -252,50 +387,25 @@ class SortActivity : Activity() {
             }.show()
     }
 
-    /** 묶음 전체 보기: 찍은 날별로 나눠 보여 줌. 사진을 누르면 그 사진만, 날짜 줄을 누르면 그날 사진을 모두 '뺌'으로 → 닫을 때 뺀 사진은 카메라 폴더에 그대로 */
-    private fun all(g: Sort.Group) {
-        val out = HashSet<Long>()
-        val gap = ui.dp(4)
-        val size = (resources.displayMetrics.widthPixels - ui.dp(80) - gap * 3) / 4
-        val list = ui.col().apply { setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(8)) }
-        lateinit var dlg: AlertDialog
-        val cells = HashMap<Long, Pair<ImageView, TextView>>()
-        val heads = ArrayList<Pair<TextView, List<Sort.Entry>>>()
-        fun paint() {
-            for ((id, v) in cells) { val off = id in out; v.first.alpha = if (off) 0.35f else 1f; v.second.visibility = if (off) View.VISIBLE else View.GONE }
-            for ((t, l) in heads) { val k = l.count { it.id in out }; t.text = if (k == 0) "이 날 모두 빼기" else if (k == l.size) "이 날 다시 넣기" else "뺌 ${k}장 · 이 날 모두 빼기" }
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.text = if (out.isEmpty()) "닫기" else "고른 ${n(out.size)}장 빼기"
-        }
-        for ((label, l) in byDay(g.entries)) {
-            val act = ui.label("", 13f, ui.accent)
-            heads += act to l
-            list.addView(ui.row(ui.label("$label   ${n(l.size)}장", 15f, ui.text, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) }, act).apply {
-                setPadding(0, ui.dp(12), 0, ui.dp(4)); background = ui.press(null)
-                setOnClickListener { if (l.all { it.id in out }) out.removeAll(l.map { it.id }.toSet()) else out.addAll(l.map { it.id }); paint() }
-            })
-            for (rowE in l.chunked(4)) {
-                val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                rowE.forEachIndexed { i, e ->
-                    val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; thumb(this, e.uri) }
-                    val tag = TextView(this).apply { text = "뺌"; textSize = 12f; setTextColor(android.graphics.Color.WHITE); setBackgroundColor(ui.red); setPadding(ui.dp(5), ui.dp(1), ui.dp(5), ui.dp(1)); visibility = View.GONE }
-                    cells[e.id] = iv to tag
-                    r.addView(FrameLayout(this).apply {
-                        addView(iv, FrameLayout.LayoutParams(-1, -1)); addView(tag, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END))
-                        layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap }
-                        setOnClickListener { if (!out.remove(e.id)) out += e.id; paint() }
-                    })
+    // ---------- 곳 규칙 더하기 (사진 고르기) ----------
+    @Deprecated("")
+    override fun onActivityResult(code: Int, res: Int, data: Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(code, res, data)
+        val uri = data?.data ?: return
+        if (code != 21 || res != RESULT_OK) return
+        bg.execute {
+            val loc = try { Sort.locOf(this, uri) } catch (e: Exception) { null }
+            runOnUiThread {
+                if (loc == null) { toast("이 사진에는 찍은 곳(GPS)이 없습니다"); return@runOnUiThread }
+                pickFolders("이 곳(둘레 1.5km) 사진을 넣을 폴더", emptyList()) { sel ->
+                    bg.execute {
+                        val id = try { android.content.ContentUris.parseId(uri) } catch (e: Exception) { 0L }
+                        val name = Sort.addRule(this, loc.first, loc.second, sel, id)
+                        runOnUiThread { toast("「$name」 곳 규칙을 만들었습니다 — 살펴보기를 누르면 맞춰 제안합니다"); build() }
+                    }
                 }
-                list.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
             }
         }
-        dlg = AlertDialog.Builder(this).setTitle((if (g.isNew) "새 폴더 「${g.title}」(으)로" else "「${g.title}」 폴더로") + " ${n(g.entries.size)}장")
-            .setMessage("넣지 않을 사진이나 날짜를 누르세요")
-            .setView(ScrollView(this).apply { addView(list); layoutParams = ViewGroup.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.5).toInt()); minimumHeight = (resources.displayMetrics.heightPixels * 0.5).toInt() })
-            .setPositiveButton("닫기") { _, _ -> if (out.isNotEmpty()) { Sort.dismiss(this, out); toast("${n(out.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() } }
-            .create()
-        dlg.show()
-        dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)   // 높이는 내용대로 → 아래 단추가 늘 보이게 (사진 칸은 화면의 50%, 넘치면 스크롤)
-        paint()
     }
 
     // ---------- 설정 ----------
@@ -303,10 +413,26 @@ class SortActivity : Activity() {
         body.addView(card(item("‹  정리 화면으로", "", ui.accent) { showSettings = false; build() }))
         body.addView(head("나누는 기준 — 찍은 곳"))
         body.addView(card(ui.label(
-            "· 같은 때(7일 안) 같은 곳(1km 안)에서 찍은 사진이 이미 든 폴더 → 그 폴더 (가장 믿을 만함)\n" +
-            "· 집·학교처럼 자주 가는 곳은 그날 같은 곳 사진을 넣어 둔 폴더가 있을 때만\n" +
-            "· 맞는 폴더가 없는 사진(여행 등) → 그대로 둠 (아래에서 켜면 새 폴더 '날짜 장소'로 제안)\n" +
-            "· 위치가 없거나, 두 폴더가 비슷하게 맞거나, 장수가 적으면 → 그대로 둠", 13f, ui.text).apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) }))
+            "① 같은 때(7일 안) 같은 곳(1km 안)에서 찍은 사진이 이미 든 폴더 → 그 폴더 (가장 믿을 만함)\n" +
+            "   집·학교처럼 자주 가는 곳은 그날 같은 곳 사진을 넣어 둔 폴더가 있을 때만\n" +
+            "② 곳 규칙(아래): 그 곳 둘레 1.5km 사진 → 그 폴더. 폴더가 여럿이면 한 달에 카드 하나, 날짜마다 고름 (±7일 안 같은 곳 사진이 든 폴더를 미리 골라 둠)\n" +
+            "③ 처음 가 본 곳(앞서 30km 안에서 찍은 사진 없음) 사진이 이틀·20장 넘게 이어지면 여행 → 새 폴더 '날짜 나라 여행' 하나\n" +
+            "· 위치가 없거나, 두 폴더가 비슷하게 맞으면 → 그대로 둠", 13f, ui.text).apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) }))
+
+        body.addView(head("곳 규칙 — 이 곳에서 찍은 사진은 이 폴더로"))
+        val rules = Sort.places(this, 1)
+        body.addView(card(*(rules.map { r ->
+            item("${r.name.ifEmpty { "이름 모를 곳" }} → " + r.folders.joinToString(" / ") { Learn.leaf(it) }, "둘레 1.5km — 누르면 폴더 고치기·지우기") {
+                AlertDialog.Builder(this).setTitle(r.name.ifEmpty { "이 곳" }).setItems(arrayOf("폴더 고치기", "규칙 지우기")) { _, k ->
+                    if (k == 0) pickFolders("이 곳 사진을 넣을 폴더", r.folders) { sel -> Sort.setRule(this, r.id, sel); toast("고쳤습니다 — 살펴보기를 누르면 맞춰 제안합니다"); build() }
+                    else { Sort.dropRule(this, r.id); toast("지웠습니다 (이 곳은 짝 후보로도 다시 묻지 않음)"); build() }
+                }.show()
+            }
+        } + item("＋ 규칙 더하기", "사진 하나를 고르면 그 사진을 찍은 곳(둘레 1.5km)에 폴더를 짝지어 둡니다", ui.accent) {
+            @Suppress("DEPRECATION") try { startActivityForResult(Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI), 21) } catch (e: Exception) { toast("사진 고르기를 열지 못했습니다") }
+        } + item("짝 다시 찾기", "'아니에요' 한 곳·지운 규칙도 다시 짝 후보로 봅니다 — 누르면 다시 살펴봄") {
+            Sort.forgetPairs(this); showSettings = false; scan()
+        }).toTypedArray()))
 
         body.addView(head("자동"))
         body.addView(card(
@@ -321,8 +447,6 @@ class SortActivity : Activity() {
                 if (!st.auto && !Sort.allowed()) { askAllFiles(); return@item }
                 st.auto = !st.auto; build()
             },
-            item("맞는 폴더가 없는 여행·답사: " + if (st.newFolders) "새 폴더로 제안" else "그대로 둠 (기본)",
-                "켜면 날짜·곳이 이어지는 사진이 12장 넘을 때 새 폴더 '날짜 장소'를 제안합니다. 끄면 여행마다 폴더가 생기지 않고, 곳별로는 장소 탭에서 봅니다 — 누르면 바꿈") { st.newFolders = !st.newFolders; build() },
             item("'모든 파일 접근' 권한: " + if (Sort.allowed()) "허용됨" else "아직 없음",
                 "사진을 옮길 때 필요합니다 (제안을 보기만 할 때는 없어도 됨) — 누르면 설정 화면", if (Sort.allowed()) ui.text else ui.sub) { askAllFiles() },
             Backup.Settings(this).let { bk -> item("서버에서도 따라 옮기기: " + if (bk.followMoves) "켜짐 (기본)" else "꺼짐",

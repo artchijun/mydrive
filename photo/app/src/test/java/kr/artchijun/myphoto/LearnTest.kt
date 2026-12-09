@@ -21,16 +21,15 @@ class LearnTest {
     /** 집에서 30일 동안 날마다 찍은 사진 (집이 '자주 가는 곳'이 되게) */
     private fun daily(p: Pair<Double, Double>) = (0 until 30).map { spot(p, t0 - 100 * d + it * d) }
 
-    @Test fun 처음_가는_여행은_그대로_두고_켜면_새_폴더() {
-        val trip = (0 until 40).map { spot(granada, t0 + it * 2 * h, (it % 5) * 0.003) }   // 3일 동안 40장, 몇백 m 안팎
+    @Test fun 처음_가는_곳이_이어지면_여행_새_폴더() {
+        val trip = (0 until 40).map { spot(granada, t0 + it * 2 * h, (it % 5) * 0.003) }   // 3일 넘게 40장, 몇백 m 안팎
         val folders = listOf(placed("DCIM/건축학과/", school, t0 - 300 * d))
-        assertTrue(Learn.plan(daily(home) + trip, folders).isEmpty())   // 기본: 여행마다 폴더를 만들지 않음
-        val plans = Learn.plan(daily(home) + trip, folders, newFolders = true)
-        assertEquals(1, plans.size)
-        val p = plans[0]
+        val p = Learn.plan(daily(home) + trip, folders).single()
+        assertEquals(Learn.TRIP, p.kind)
         assertNull(p.folder)                                  // 건축학과(서울)와 상관없음 → 새 폴더
         assertEquals(40, p.ids.size); assertEquals(trip.first().taken, p.from); assertEquals(trip.last().taken, p.to)
         assertEquals(granada.first, p.lat, 0.01)
+        assertTrue(p.days.size >= 3); assertEquals(40, p.days.sumOf { it.ids.size })
     }
 
     @Test fun 같은_때_같은_곳_사진이_든_폴더로() {
@@ -41,13 +40,12 @@ class LearnTest {
         assertTrue(p.why.startsWith("같은 때"))
     }
 
-    @Test fun 다른_때_같은_곳_폴더로는_넣지_않음() {
-        // 몇 해 전 같은 곳 사진이 든 폴더(예: 20221229 제주도여행)에 이번 여행 사진을 넣지 않음 → 장수가 넉넉하면 새 폴더
+    @Test fun 다른_때_같은_곳_폴더로는_넣지_않고_가본_곳은_여행도_아님() {
+        // 몇 해 전 같은 곳 사진이 든 폴더(예: 20221229 제주도여행)에 이번 사진을 넣지 않음
         val folders = (0 until 4).map { placed("DCIM/20221229 제주도여행/", site, t0 - 400 * d) }
         assertTrue(Learn.plan((0 until 5).map { spot(site, t0 + it * h) }, folders).isEmpty())
-        assertTrue(Learn.plan((0 until 15).map { spot(site, t0 + it * h) }, folders).isEmpty())
-        val p = Learn.plan((0 until 15).map { spot(site, t0 + it * h) }, folders, newFolders = true).single()
-        assertNull(p.folder)
+        // 사흘 동안 30장이어도 전에 가 본 곳이라 여행으로 보지 않음
+        assertTrue(Learn.plan((0 until 30).map { spot(site, t0 + it * 3 * h) }, folders).isEmpty())
     }
 
     @Test fun 두_폴더가_비슷하면_고르지_않고_적으면_그대로() {
@@ -73,10 +71,62 @@ class LearnTest {
         assertTrue(Learn.plan(noGps, emptyList()).isEmpty())
     }
 
-    @Test fun 여행이_끊기면_다른_묶음() {
-        val a = (0 until 15).map { spot(granada, t0 + it * h) }
-        val b = (0 until 15).map { spot(granada, t0 + 10 * d + it * h) }   // 열흘 뒤 다시 → 다른 묶음
-        assertEquals(2, Learn.plan(a + b, emptyList(), newFolders = true).size)
+    @Test fun 여행이_끊기면_다른_묶음이고_두번째는_가_본_곳() {
+        val a = (0 until 25).map { spot(granada, t0 + it * 2 * h) }
+        val b = (0 until 25).map { spot(granada, t0 + 10 * d + it * 2 * h) }   // 열흘 뒤 다시 → 이미 가 본 곳
+        val p = Learn.plan(a + b, emptyList()).single()
+        assertEquals(a.map { it.id }, p.ids)
+        // 짧으면(하루) 여행 아님
+        assertTrue(Learn.plan((0 until 25).map { spot(granada, t0 + it * 10 * 60_000L) }, emptyList()).isEmpty())
+    }
+
+    private val lab = 48.7450 to 9.1050        // 연구소 (집에서 7km)
+    @Test fun 곳_규칙_폴더_하나면_한_달마다_카드() {
+        val rule = Learn.Rule(7, lab.first, lab.second, listOf("DCIM/연구소/"))
+        val july = (0 until 3).map { spot(lab, t0 + it * d) }
+        val aug = (0 until 2).map { spot(lab, t0 + 30 * d + it * d, 0.005) }   // 500m쯤 떨어져도 규칙 안
+        val far = spot(home, t0)                                              // 규칙 밖
+        val plans = Learn.plan(july + aug + far, emptyList(), listOf(rule))
+        assertEquals(2, plans.size)
+        assertTrue(plans.all { it.kind == Learn.RULE && it.folder == "DCIM/연구소/" && it.sure && it.ruleId == 7L })
+        assertEquals(aug.map { it.id }, plans[0].ids)                          // 새것부터
+        assertEquals(3, plans[1].days.size); assertTrue(plans[1].days.all { it.pick == "DCIM/연구소/" })
+    }
+
+    @Test fun 곳_규칙_폴더_여럿이면_날짜마다_고름() {
+        val rule = Learn.Rule(1, lab.first, lab.second, listOf("DCIM/답사/", "DCIM/강의/"))
+        val d1 = (0 until 3).map { spot(lab, t0 + it * h) }
+        val d2 = (0 until 2).map { spot(lab, t0 + 15 * d + it * h) }
+        val folders = listOf(placed("DCIM/강의/", lab, t0 + 2 * d), placed("DCIM/답사/", lab, t0 - 60 * d), placed("DCIM/강의/", school, t0 + 15 * d))
+        val p = Learn.plan(d1 + d2, folders, listOf(rule)).single()
+        assertNull(p.folder); assertEquals(listOf("DCIM/답사/", "DCIM/강의/"), p.cands); assertFalse(p.sure)
+        assertEquals(listOf("DCIM/강의/", null), p.days.map { it.pick })     // 첫날은 강의(이틀 뒤 같은 곳 사진), 둘째 날은 근거 없음
+        assertEquals(d1.map { it.id }, p.days[0].ids)
+    }
+
+    @Test fun 같은_때_폴더가_규칙보다_먼저() {
+        val rule = Learn.Rule(1, lab.first, lab.second, listOf("DCIM/연구소/"))
+        val ss = (0 until 3).map { spot(lab, t0 + it * h) }
+        val folders = listOf(placed("DCIM/워크숍/", lab, t0 + h), placed("DCIM/워크숍/", lab, t0 + 2 * h))
+        val p = Learn.plan(ss, folders, listOf(rule)).single()
+        assertEquals(Learn.SAME, p.kind); assertEquals("DCIM/워크숍/", p.folder)
+    }
+
+    @Test fun 짝_찾기() {
+        val lab2 = 48.40 to 9.98
+        // 연구소 폴더: 두 연구소에서 여러 날, 행사 폴더(사흘)는 셈에서 빠짐
+        val f = (0 until 6).map { placed("DCIM/연구소/", lab, t0 + it * d, 0.001 * (it % 3), ) } +
+                (0 until 2).map { placed("DCIM/답사/", lab, t0 + it * 40 * d) } +
+                (0 until 5).map { placed("DCIM/연구소/", lab2, t0 + 60 * d + it * d) } +
+                (0 until 9).map { placed("DCIM/20250712 행사/", lab, t0 + it * h) } +
+                (0 until 8).map { placed("DCIM/집/", home, t0 + it * 3 * h) }        // 하루뿐 → 후보 아님
+        val hs = Learn.pairs(f, emptyList())
+        assertEquals(2, hs.size)
+        assertEquals(listOf("DCIM/연구소/" to 6), hs[0].folders)               // 답사 2장은 3장 미만
+        assertEquals(lab.first, hs[0].lat, 0.01)
+        assertTrue(hs[0].sample.isNotEmpty())
+        // 이미 규칙이 있는 곳은 건너뜀
+        assertEquals(1, Learn.pairs(f, listOf(lab)).size)
     }
 
     @Test fun 거리와_이름() {
