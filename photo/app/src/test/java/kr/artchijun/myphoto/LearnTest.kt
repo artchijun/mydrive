@@ -76,8 +76,9 @@ class LearnTest {
         val b = (0 until 25).map { spot(granada, t0 + 10 * d + it * 2 * h) }   // 열흘 뒤 다시 → 이미 가 본 곳
         val p = Learn.plan(a + b, emptyList()).single()
         assertEquals(a.map { it.id }, p.ids)
-        // 짧으면(하루) 여행 아님
-        assertTrue(Learn.plan((0 until 25).map { spot(granada, t0 + it * 10 * 60_000L) }, emptyList()).isEmpty())
+        // 하루라도 20장 넘으면 여행, 19장이면 아님
+        assertEquals(Learn.TRIP, Learn.plan((0 until 25).map { spot(granada, t0 + it * 10 * 60_000L) }, emptyList()).single().kind)
+        assertTrue(Learn.plan((0 until 19).map { spot(granada, t0 + it * 10 * 60_000L) }, emptyList()).isEmpty())
     }
 
     private val lab = 48.7450 to 9.1050        // 연구소 (집에서 7km)

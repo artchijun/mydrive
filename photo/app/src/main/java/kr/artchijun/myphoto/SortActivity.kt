@@ -217,7 +217,7 @@ class SortActivity : Activity() {
 
     /** 짝 후보 하나: 이 곳 사진이 주로 든 폴더들 · [맞아요] [다른 폴더] [아니에요] */
     private fun pairCard(p: Sort.Place): View = card(
-        ui.label("「${p.name.ifEmpty { "이름 모를 곳" }}」에서 찍은 사진", 16f, ui.text, bold = true).apply { setPadding(0, ui.dp(10), 0, 0) },
+        ui.label("「${p.name.ifEmpty { "이름 모를 곳" }}」에서 찍은 사진  ✎", 16f, ui.text, bold = true).apply { setPadding(0, ui.dp(10), 0, 0); setOnClickListener { renamePlace(p) } },
         ui.label("둘레 1.5km · ${n(p.total)}장 · ${p.days}일 · ${span(p.from, p.to)}", 12.5f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) },
         ui.label("주로 든 폴더: " + p.folders.zip(p.counts).joinToString(" · ") { (f, k) -> "${Learn.leaf(f)} ${n(k)}장" }, 14f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0) },
         ui.label("맞다고 하면, 앞으로 이 곳에서 찍은 카메라 사진을 " + (if (p.folders.size > 1) "이 폴더들 가운데 하나로 날짜마다 골라" else "이 폴더로") + " 제안합니다.", 12.5f, ui.sub).apply { setPadding(0, ui.dp(4), 0, 0) },
@@ -228,6 +228,14 @@ class SortActivity : Activity() {
             small("아니에요") { Sort.dropRule(this, p.id); reload() }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
             .apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) })
 
+    /** 곳 이름 바꾸기 (예: 동대문구 전농동 → 서울시립대) */
+    private fun renamePlace(p: Sort.Place) {
+        val e = ui.input("곳 이름", p.name)
+        AlertDialog.Builder(this).setTitle("곳 이름").setMessage("카드와 곳 규칙에 보이는 이름입니다 (폴더 이름은 바뀌지 않음)")
+            .setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
+            .setPositiveButton("바꾸기") { _, _ -> val f = Learn.clean(e.text.toString()); if (f.isEmpty()) toast("이름을 적어 주세요") else { Sort.renamePlace(this, p.id, f); reload() } }
+            .setNegativeButton("그만", null).show()
+    }
     private fun where(e: Sort.Entry) = e.dst.trimEnd('/').ifEmpty { "(아직 안 고름)" }
     private fun server(e: Sort.Entry) = srv[e.id]?.let { (p, ok) -> "서버   " + p.trimEnd('/').ifEmpty { "?" } + if (ok) " (백업됨)" else " (백업 안 됨)" } ?: "서버   (백업 안 됨)"
 
@@ -416,15 +424,16 @@ class SortActivity : Activity() {
             "① 같은 때(7일 안) 같은 곳(1km 안)에서 찍은 사진이 이미 든 폴더 → 그 폴더 (가장 믿을 만함)\n" +
             "   집·학교처럼 자주 가는 곳은 그날 같은 곳 사진을 넣어 둔 폴더가 있을 때만\n" +
             "② 곳 규칙(아래): 그 곳 둘레 1.5km 사진 → 그 폴더. 폴더가 여럿이면 한 달에 카드 하나, 날짜마다 고름 (±7일 안 같은 곳 사진이 든 폴더를 미리 골라 둠)\n" +
-            "③ 처음 가 본 곳(앞서 30km 안에서 찍은 사진 없음) 사진이 이틀·20장 넘게 이어지면 여행 → 새 폴더 '날짜 나라 여행' 하나\n" +
+            "③ 처음 가 본 곳(앞서 30km 안에서 찍은 사진 없음) 사진이 20장 넘게 이어지면(하루라도) 여행 → 새 폴더 '날짜 나라 여행' 하나\n" +
             "· 위치가 없거나, 두 폴더가 비슷하게 맞으면 → 그대로 둠", 13f, ui.text).apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) }))
 
         body.addView(head("곳 규칙 — 이 곳에서 찍은 사진은 이 폴더로"))
         val rules = Sort.places(this, 1)
         body.addView(card(*(rules.map { r ->
-            item("${r.name.ifEmpty { "이름 모를 곳" }} → " + r.folders.joinToString(" / ") { Learn.leaf(it) }, "둘레 1.5km — 누르면 폴더 고치기·지우기") {
-                AlertDialog.Builder(this).setTitle(r.name.ifEmpty { "이 곳" }).setItems(arrayOf("폴더 고치기", "규칙 지우기")) { _, k ->
-                    if (k == 0) pickFolders("이 곳 사진을 넣을 폴더", r.folders) { sel -> Sort.setRule(this, r.id, sel); toast("고쳤습니다 — 살펴보기를 누르면 맞춰 제안합니다"); build() }
+            item("${r.name.ifEmpty { "이름 모를 곳" }} → " + r.folders.joinToString(" / ") { Learn.leaf(it) }, "둘레 1.5km — 누르면 폴더·이름 고치기, 지우기") {
+                AlertDialog.Builder(this).setTitle(r.name.ifEmpty { "이 곳" }).setItems(arrayOf("폴더 고치기", "이름 바꾸기", "규칙 지우기")) { _, k ->
+                    if (k == 1) renamePlace(r)
+                    else if (k == 0) pickFolders("이 곳 사진을 넣을 폴더", r.folders) { sel -> Sort.setRule(this, r.id, sel); toast("고쳤습니다 — 살펴보기를 누르면 맞춰 제안합니다"); build() }
                     else { Sort.dropRule(this, r.id); toast("지웠습니다 (이 곳은 짝 후보로도 다시 묻지 않음)"); build() }
                 }.show()
             }

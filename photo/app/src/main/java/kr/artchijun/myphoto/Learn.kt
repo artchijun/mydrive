@@ -12,7 +12,7 @@ import kotlin.math.sqrt
  *   ② 같은 때 같은 곳: 그때(자주 가는 곳은 6시간, 그 밖은 7일 안) 같은 곳(1km) 사진이 든 폴더가 있으면 그 폴더
  *   ③ 곳 규칙: 사용자가 맞다고 한 "이 곳 ↔ 폴더(여럿일 수 있음)" — 한 달에 한 장 카드, 날짜마다 폴더를 고름
  *        (폴더가 하나면 그 폴더, 여럿이면 ±7일 안 같은 곳 사진이 든 폴더를 미리 고름, 없으면 비워 둠)
- *   ④ 여행: 처음 가 보는 곳(앞서 30km 안에서 찍은 사진이 없는 곳) 사진이 이틀 넘게 이어지면 새 폴더 하나
+ *   ④ 여행: 처음 가 보는 곳(앞서 30km 안에서 찍은 사진이 없는 곳) 사진이 20장 넘게 이어지면(하루라도) 새 폴더 하나
  *   어느 쪽이든 두 폴더가 비슷하게 맞으면 고르지 않음 (가장 많은 폴더가 둘째의 두 배는 넘어야 함)
  */
 object Learn {
@@ -30,7 +30,7 @@ object Learn {
     const val TRIP_M = 50_000.0
     /** 곳 규칙이 닿는 거리 */
     const val RULE_M = 1500.0
-    /** 여행: 사진 사이 800km 안, 20장·이틀 넘게, 80% 넘게 처음 가는 곳(앞서 30km 안 사진 없음) */
+    /** 여행: 사진 사이 800km 안, 20장 넘게 (하루라도), 80% 넘게 처음 가는 곳(앞서 30km 안 사진 없음) */
     const val TOUR_M = 800_000.0
     const val TOUR_MIN = 20
     const val NEW_M = 30_000.0
@@ -179,9 +179,14 @@ object Learn {
             val trip = chain.subList(a, b + 1)                        // 앞뒤의 아는 곳(동네 등)은 뺌
             val n = fresh.subList(a, b + 1).count { it }
             val dl = trip.groupBy { dayOf(it.taken, tz) }.toSortedMap()
-            if (trip.size < TOUR_MIN || dl.size < 2 || n < NEW_SHARE * trip.size) continue
-            val dd = dl.map { (dk, ss) -> Day(dk, ss.map { it.id }, null, "", ss.map { it.lat }.average(), ss.map { it.lon }.average()) }
-            out += make(TRIP, trip, null, emptyList(), "처음 가 보는 곳(앞서 30km 안에서 찍은 사진 없음) 사진 ${trip.size}장이 ${dl.size}일 이어짐 — 여행으로 보임", false, dd)
+            if (trip.size < TOUR_MIN || n < NEW_SHARE * trip.size) continue
+            val dd = dl.map { (dk, ss) ->
+                // 그날의 곳 = 가운데에 가장 가까운 사진을 찍은 자리 (곳 이름을 찾을 때 실제로 간 곳이 되게)
+                val cy = ss.map { it.lat }.average(); val cx = ss.map { it.lon }.average()
+                val mid = ss.minBy { meters(cy, cx, it.lat, it.lon) }
+                Day(dk, ss.map { it.id }, null, "", mid.lat, mid.lon)
+            }
+            out += make(TRIP, trip, null, emptyList(), "처음 가 보는 곳(앞서 30km 안에서 찍은 사진 없음) 사진 ${trip.size}장이 이어짐${if (dl.size > 1) " (${dl.size}일)" else ""} — 여행으로 보임", false, dd)
         }
         return out.sortedByDescending { it.to }
     }

@@ -77,7 +77,7 @@ object Sort {
     fun allowed(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
 
     // ---------- 적어 두기 ----------
-    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sort.db", null, 5) {
+    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sort.db", null, 6) {
         override fun onCreate(d: SQLiteDatabase) {
             // 제안·결정: 사진마다 한 줄. id = 사진 번호(MediaStore). state: 0 옮김 · 1 되돌림 · 3 못 옮김 · 4 제안(기다림) · 5 아니에요(다시 제안 안 함)
             //   grp = 묶음, title = 카드 제목(폴더 이름 또는 새 폴더 이름), neu = 새 폴더, sure = 같은 때 같은 곳 근거, t0·t1 = 묶음의 처음·끝 찍은 때
@@ -85,8 +85,10 @@ object Sort {
             d.execSQL("CREATE INDEX s_st ON s(state, grp)")
             // 찍은 곳·때 (사진 파일에서 읽은 것). mt = 그때의 바뀐 때 (바뀌면 다시 읽음). 위치가 없으면 lat NULL
             d.execSQL("CREATE TABLE geo(id INTEGER PRIMARY KEY, lat REAL, lon REAL, taken INTEGER, mt INTEGER)")
-            v5(d)
+            v5(d); v6(d)
         }
+        // 6: 자세한 곳 이름(시설·동네)을 적어 둠 — 지명 찾기는 1초에 한 번만 물을 수 있어서. k = "위도,경도"(약 100m)
+        private fun v6(d: SQLiteDatabase) { d.execSQL("CREATE TABLE IF NOT EXISTS names(k TEXT PRIMARY KEY, name TEXT, at INTEGER)") }
         // 5: 제안의 갈래(kind 0 같은 때 · 1 곳 규칙 · 2 여행), 고를 폴더들(cands), 사진마다 붙는 말(tag: 그날 근거·도시)
         //    곳 규칙 표 r: state 0 짝 후보 · 1 규칙 · 2 아니에요. folders 는 줄바꿈으로, sample 은 보기 사진 번호들
         private fun v5(d: SQLiteDatabase) {
@@ -95,7 +97,7 @@ object Sort {
         }
         // 4: 모습 비교(그림 인식)를 버리고 찍은 곳으로 → 예전 제안은 기준이 달라 모두 버림. 5: 열·표만 더함 (옮긴 기록은 그대로)
         override fun onUpgrade(d: SQLiteDatabase, a: Int, b: Int) {
-            if (a < 4) { for (t in listOf("s", "ex", "geo", "r")) d.execSQL("DROP TABLE IF EXISTS $t"); onCreate(d) } else if (a < 5) v5(d)
+            if (a < 4) { for (t in listOf("s", "ex", "geo", "r")) d.execSQL("DROP TABLE IF EXISTS $t"); onCreate(d) } else { if (a < 5) v5(d); if (a < 6) v6(d) }
         }
     }
     @Volatile private var dbh: Db? = null
@@ -221,14 +223,52 @@ object Sort {
         return n
     }
     fun placeName(ctx: Context, lat: Double, lon: Double): String = place(ctx, lat, lon).let { it.first.ifEmpty { it.second } }
+
+    private val osmLock = Any()
+    @Volatile private var osmLast = 0L
+    @Volatile private var osmLeft = 120          // 한 번 살펴볼 때 새로 물을 수 있는 수 (나머지는 다음에)
+    /**
+     * 그 자리의 자세한 이름: 시설(학교·건물·명소) 이름, 없으면 구·동 (예: 서울시립대학교 / 동대문구 전농동).
+     * OpenStreetMap 지명 찾기(무료)를 1초에 한 번만 묻고, 찾은 것은 적어 둠. 안 되면 빈 글.
+     */
+    fun spotName(ctx: Context, lat: Double, lon: Double): String {
+        val k = "%.3f,%.3f".format(Locale.US, lat, lon)
+        db(ctx).rawQuery("SELECT name FROM names WHERE k=?", arrayOf(k)).use { c -> if (c.moveToFirst()) return c.getString(0) ?: "" }
+        if (osmLeft <= 0) return ""
+        osmLeft--
+        val n = osm(lat, lon) ?: return ""
+        db(ctx).insertWithOnConflict("names", null, ContentValues().apply { put("k", k); put("name", n); put("at", System.currentTimeMillis()) }, SQLiteDatabase.CONFLICT_REPLACE)
+        return n
+    }
+    private fun osm(lat: Double, lon: Double): String? = try {
+        synchronized(osmLock) { val w = 1100 - (System.currentTimeMillis() - osmLast); if (w > 0) Thread.sleep(w); osmLast = System.currentTimeMillis() }
+        val u = java.net.URL("https://nominatim.openstreetmap.org/reverse?format=jsonv2&zoom=18&addressdetails=1&accept-language=ko,en&lat=" +
+            "%.6f".format(Locale.US, lat) + "&lon=" + "%.6f".format(Locale.US, lon))
+        val c = u.openConnection() as java.net.HttpURLConnection
+        c.setRequestProperty("User-Agent", "Myphoto/0.5 (personal photo sorter; https://github.com/artchijun/mydrive)")
+        c.connectTimeout = 8000; c.readTimeout = 8000
+        val o = org.json.JSONObject(c.inputStream.bufferedReader().use { it.readText() })
+        val a = o.optJSONObject("address") ?: org.json.JSONObject()
+        fun first(vararg ks: String) = ks.map { a.optString(it) }.firstOrNull { it.isNotBlank() }.orEmpty()
+        val name = o.optString("name")
+        val poi = name.isNotBlank() && o.optString("category") !in setOf("highway", "place", "boundary", "landuse", "railway", "natural", "waterway")
+        val area = listOf(first("borough", "city_district", "suburb", "town", "city", "village", "county"), first("quarter", "neighbourhood", "hamlet"))
+            .filter { it.isNotEmpty() }.distinct().joinToString(" ")
+        Learn.clean(if (poi) name else area.ifEmpty { name })
+    } catch (e: Exception) { null }
+    /** 곳 규칙·짝 후보의 이름: 자세한 이름, 안 되면 도시 */
+    fun ruleName(ctx: Context, lat: Double, lon: Double): String = spotName(ctx, lat, lon).ifEmpty { placeName(ctx, lat, lon) }
     /** 여행 폴더 이름 "yyyyMMdd 나라 여행" (집과 같은 나라면 가장 많이 찍은 도시) + 날마다 도시 */
     private fun tripName(ctx: Context, p: Learn.Plan, homeCountry: String): Pair<String, Map<Long, String>> {
         val day = SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(Date(p.from))
         val per = p.days.associate { it.key to place(ctx, it.lat, it.lon) }
+        // 날마다: 도시 · 그 자리 이름 (예: Granada · 알람브라)
+        val tag = p.days.associate { dd -> val city = per[dd.key]?.first.orEmpty(); val sp = spotName(ctx, dd.lat, dd.lon)
+            dd.key to listOf(city, sp).filter { it.isNotEmpty() }.distinct().joinToString(" · ") }
         val abroad = per.values.map { it.second }.filter { it.isNotEmpty() && it != homeCountry }
         val where = abroad.groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
             ?: p.days.maxByOrNull { it.ids.size }?.let { per[it.key]?.first }.orEmpty()
-        return Learn.clean("$day ${where.ifEmpty { "" }} 여행".replace("  ", " ")) to per.mapValues { it.value.first }
+        return Learn.clean("$day ${where.ifEmpty { "" }} 여행".replace("  ", " ")) to tag
     }
 
     // ---------- 옮기기 ----------
@@ -292,6 +332,7 @@ object Sort {
                 }
             }
             locate(ctx, cam + placed, stop, onProgress)
+            osmLeft = 120
             if (stop()) return Result(0, 0, 0, 0, 0, "멈춤 — 다시 누르면 이어서 (읽은 것은 남아 있음)")
 
             val d = db(ctx)
@@ -303,7 +344,7 @@ object Sort {
                 val known = places(ctx, -1).map { it.lat to it.lon }
                 for (h in Learn.pairs(pls, known, tz).take(20)) d.insert("r", null, ContentValues().apply {
                     put("lat", h.lat); put("lon", h.lon); put("folders", h.folders.joinToString("\n") { "${it.first}\t${it.second}" }); put("state", 0)
-                    put("name", placeName(ctx, h.lat, h.lon)); put("at", System.currentTimeMillis()); put("total", h.total); put("days", h.days)
+                    put("name", ruleName(ctx, h.lat, h.lon)); put("at", System.currentTimeMillis()); put("total", h.total); put("days", h.days)
                     put("t0", h.from); put("t1", h.to); put("sample", h.sample.joinToString(",") { it.id.toString() })
                 })
             }
@@ -439,12 +480,19 @@ object Sort {
     }
     /** 규칙 더하기: 이 곳 둘레 1.5km → 폴더들. 곳 이름을 돌려줌 */
     fun addRule(ctx: Context, lat: Double, lon: Double, folders: List<String>, photo: Long): String {
-        val name = placeName(ctx, lat, lon)
+        val name = ruleName(ctx, lat, lon)
         db(ctx).insert("r", null, ContentValues().apply {
             put("lat", lat); put("lon", lon); put("folders", folders.joinToString("\n")); put("state", 1); put("name", name); put("at", System.currentTimeMillis())
             put("total", 0); put("days", 0); put("t0", 0); put("t1", 0); put("sample", if (photo > 0) "$photo" else "")
         })
         return name.ifEmpty { "이 곳" }
+    }
+    /** 곳 이름 바꾸기 (그 곳 규칙 카드의 제목도) */
+    fun renamePlace(ctx: Context, id: Long, name: String) {
+        val d = db(ctx)
+        val old = d.rawQuery("SELECT name FROM r WHERE id=$id", null).use { c -> if (c.moveToFirst()) c.getString(0) ?: "" else "" }.ifEmpty { "이 곳" }
+        d.execSQL("UPDATE r SET name=? WHERE id=$id", arrayOf(name))
+        d.execSQL("UPDATE s SET title=? || substr(title, ?) WHERE state=$SUGGEST AND kind=${Learn.RULE} AND rule=$id", arrayOf<Any>(name, old.length + 1))
     }
     /** 짝 다시 찾기: '아니에요' 한 곳도 다시 후보가 될 수 있게 (다음 살펴보기 때 찾음) */
     fun forgetPairs(ctx: Context) { db(ctx).delete("r", "state<>1", null) }
