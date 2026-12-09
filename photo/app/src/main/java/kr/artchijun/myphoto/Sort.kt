@@ -61,6 +61,8 @@ object Sort {
                 pf.putStr("sort_folders", (v - phone).sorted().joinToString("\n"))                         // 아직 사진이 없는, 내가 만든 폴더
             }
         /** 확실한 것(같은 때 같은 곳 사진이 그 폴더에 있음)은 새로 찍으면 묻지 않고 옮길지 (기본: 제안만) */
+        /** 맞는 폴더가 없는 여행·답사 묶음을 새 폴더로 제안할지 (기본: 아니요 — 여행마다 폴더가 생기지 않게. 곳별로는 장소 탭에서) */
+        var newFolders: Boolean get() = pf.bool("sort_new", false); set(v) = pf.putBool("sort_new", v)
         var auto: Boolean get() = pf.bool("sort_auto", false); set(v) = pf.putBool("sort_auto", v)
         var lastMsg: String get() = pf.str("sort_msg", ""); set(v) = pf.putStr("sort_msg", v)
         var lastRun: Long get() = pf.long("sort_last", 0); set(v) = pf.putLong("sort_last", v)
@@ -88,13 +90,13 @@ object Sort {
     @Volatile private var dbh: Db? = null
     private fun db(ctx: Context) = (dbh ?: synchronized(this) { dbh ?: Db(ctx.applicationContext).also { dbh = it } }).writableDatabase
 
-    class Entry(val id: Long, val name: String, val src: String, val dst: String, val why: String, val at: Long, val state: Int, val err: String) {
+    class Entry(val id: Long, val name: String, val src: String, val dst: String, val why: String, val at: Long, val state: Int, val err: String, val taken: Long = 0) {
         val uri get() = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
     }
-    private const val COLS = "id, name, src, dst, why, at, state, err"
+    private const val COLS = "s.id, name, src, dst, why, at, state, err, IFNULL(g.taken, 0)"
     private fun entries(ctx: Context, where: String, args: Array<String>? = null): List<Entry> =
-        db(ctx).rawQuery("SELECT $COLS FROM s WHERE $where", args).use { c ->
-            List(c.count) { c.moveToNext(); Entry(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getLong(5), c.getInt(6), c.getString(7) ?: "") }
+        db(ctx).rawQuery("SELECT $COLS FROM s LEFT JOIN geo g ON g.id = s.id WHERE $where", args).use { c ->
+            List(c.count) { c.moveToNext(); Entry(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getLong(5), c.getInt(6), c.getString(7) ?: "", c.getLong(8)) }
         }
     /** 최근 것 (새것부터) */
     fun recent(ctx: Context, limit: Int, state: Int): List<Entry> = entries(ctx, "state=$state ORDER BY at DESC LIMIT $limit")
@@ -107,7 +109,7 @@ object Sort {
         val heads = db(ctx).rawQuery("SELECT grp, MAX(title), MAX(dst), MAX(neu), MAX(why), MAX(sure), MIN(t0), MAX(t1) FROM s WHERE state=$SUGGEST GROUP BY grp ORDER BY MAX(t1) DESC", null).use { c ->
             List(c.count) { c.moveToNext(); arrayOf<Any>(c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3) == 1, c.getString(4) ?: "", c.getInt(5) == 1, c.getLong(6), c.getLong(7)) } }
         return heads.map { h -> Group(h[0] as String, h[1] as String, h[2] as String, h[3] as Boolean, h[4] as String, h[5] as Boolean, h[6] as Long, h[7] as Long,
-            entries(ctx, "state=$SUGGEST AND grp=? ORDER BY id", arrayOf(h[0] as String))) }
+            entries(ctx, "state=$SUGGEST AND grp=? ORDER BY g.taken, s.id", arrayOf(h[0] as String))) }
     }
 
     /** 앱이 만든 폴더 (따로 고르지 않으면 견주지 않음) */
@@ -266,7 +268,7 @@ object Sort {
             d.rawQuery("SELECT id FROM s WHERE state<>$SUGGEST", null).use { c -> while (c.moveToNext()) decided += c.getLong(0) }
             val open = cam.filter { it.id !in decided }
             val plans = Learn.plan(open.map { Learn.Spot(it.id, it.lat, it.lon, it.taken) },
-                placed.map { Learn.Placed(it.rel, it.lat, it.lon, it.taken) }, TimeZone.getDefault().getOffset(System.currentTimeMillis()).toLong())
+                placed.map { Learn.Placed(it.rel, it.lat, it.lon, it.taken) }, TimeZone.getDefault().getOffset(System.currentTimeMillis()).toLong(), st.newFolders)
             val byId = open.associateBy { it.id }
             var moved = 0; var sug = 0
             d.beginTransaction()

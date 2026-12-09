@@ -11,7 +11,7 @@ import kotlin.math.sqrt
  *   ② 자주 가는 곳(집·학교처럼 여러 날 사진을 찍은 곳): 그날(6시간 안) 같은 곳 사진을 이미 어느 폴더에 넣어 두었을 때만 그 폴더로
  *   ③ 그 밖의 곳: 날짜·곳이 이어지는 사진을 한 묶음(여행·답사·행사)으로 보고
  *        - 같은 때(7일 안) 같은 곳(1km 안) 사진이 든 폴더가 있으면 그 폴더
- *        - 둘 다 없고 사진이 넉넉하면 새 폴더 "날짜 장소"
+ *        - 없으면 그대로 둠 (여행마다 새 폴더를 만들지 않음 — newFolders 를 켰을 때만 새 폴더 "날짜 장소")
  *        - 아니면 그대로 둠
  *   어느 쪽이든 두 폴더가 비슷하게 맞으면 고르지 않음 (가장 많은 폴더가 둘째의 두 배는 넘어야 함)
  */
@@ -67,7 +67,7 @@ object Learn {
      * 카메라 폴더 사진들 → 제안들 (새것부터). tz = 이 휴대폰의 시간대 차이(ms, '같은 날'을 셀 때).
      * 제안에 안 든 사진은 그대로 둠.
      */
-    fun plan(cam: List<Spot>, placed: List<Placed>, tz: Long = 0): List<Plan> {
+    fun plan(cam: List<Spot>, placed: List<Placed>, tz: Long = 0, newFolders: Boolean = false): List<Plan> {
         val gps = cam.filter { it.has }.sortedBy { it.taken }
         val pl = placed.filter { it.has }
         val idx = Index(pl)
@@ -119,7 +119,7 @@ object Learn {
             val p = pick(trip, SAME_TRIP, true)
             when {
                 p != null -> out += make(trip, p.folder, p.why, p.sure)
-                trip.size >= NEW_MIN -> out += make(trip, null, "날짜와 곳이 이어지는 사진 ${trip.size}장 — 같은 여행·답사로 보임. 이 곳 사진이 든 폴더는 없음", false)
+                newFolders && trip.size >= NEW_MIN -> out += make(trip, null, "날짜와 곳이 이어지는 사진 ${trip.size}장 — 같은 여행·답사로 보임. 이 곳 사진이 든 폴더는 없음", false)
             }
         }
         return out.sortedByDescending { it.to }

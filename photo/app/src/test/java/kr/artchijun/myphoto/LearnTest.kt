@@ -21,9 +21,11 @@ class LearnTest {
     /** 집에서 30일 동안 날마다 찍은 사진 (집이 '자주 가는 곳'이 되게) */
     private fun daily(p: Pair<Double, Double>) = (0 until 30).map { spot(p, t0 - 100 * d + it * d) }
 
-    @Test fun 처음_가는_여행은_새_폴더() {
+    @Test fun 처음_가는_여행은_그대로_두고_켜면_새_폴더() {
         val trip = (0 until 40).map { spot(granada, t0 + it * 2 * h, (it % 5) * 0.003) }   // 3일 동안 40장, 몇백 m 안팎
-        val plans = Learn.plan(daily(home) + trip, listOf(placed("DCIM/건축학과/", school, t0 - 300 * d)))
+        val folders = listOf(placed("DCIM/건축학과/", school, t0 - 300 * d))
+        assertTrue(Learn.plan(daily(home) + trip, folders).isEmpty())   // 기본: 여행마다 폴더를 만들지 않음
+        val plans = Learn.plan(daily(home) + trip, folders, newFolders = true)
         assertEquals(1, plans.size)
         val p = plans[0]
         assertNull(p.folder)                                  // 건축학과(서울)와 상관없음 → 새 폴더
@@ -43,7 +45,8 @@ class LearnTest {
         // 몇 해 전 같은 곳 사진이 든 폴더(예: 20221229 제주도여행)에 이번 여행 사진을 넣지 않음 → 장수가 넉넉하면 새 폴더
         val folders = (0 until 4).map { placed("DCIM/20221229 제주도여행/", site, t0 - 400 * d) }
         assertTrue(Learn.plan((0 until 5).map { spot(site, t0 + it * h) }, folders).isEmpty())
-        val p = Learn.plan((0 until 15).map { spot(site, t0 + it * h) }, folders).single()
+        assertTrue(Learn.plan((0 until 15).map { spot(site, t0 + it * h) }, folders).isEmpty())
+        val p = Learn.plan((0 until 15).map { spot(site, t0 + it * h) }, folders, newFolders = true).single()
         assertNull(p.folder)
     }
 
@@ -73,7 +76,7 @@ class LearnTest {
     @Test fun 여행이_끊기면_다른_묶음() {
         val a = (0 until 15).map { spot(granada, t0 + it * h) }
         val b = (0 until 15).map { spot(granada, t0 + 10 * d + it * h) }   // 열흘 뒤 다시 → 다른 묶음
-        assertEquals(2, Learn.plan(a + b, emptyList()).size)
+        assertEquals(2, Learn.plan(a + b, emptyList(), newFolders = true).size)
     }
 
     @Test fun 거리와_이름() {

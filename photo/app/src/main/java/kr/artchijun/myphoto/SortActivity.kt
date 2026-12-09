@@ -164,7 +164,7 @@ class SortActivity : Activity() {
             nSug > 0 -> Triple("제안 ${groups.size}묶음 · ${n(nSug)}장", "묶음마다 근거를 보고 [옮기기]나 [아니에요]를 누르세요. 사진을 누르면 묶음 전체를 보고 뺄 사진을 고를 수 있습니다.", "")
             st.lastRun > 0 -> Triple("제안할 것이 없습니다", st.lastMsg + "  (" + time(st.lastRun) + ")", "다시 살펴보기")
             else -> Triple("카메라 폴더의 사진 " + (if (camN >= 0) "${n(camN)}장을" else "을") + " 내 폴더로",
-                "찍은 곳(사진 안의 GPS)으로 나눕니다.\n· 같은 때 같은 곳 사진이 이미 든 폴더가 있으면 그 폴더\n· 처음 간 곳에서 여러 장 찍었으면 새 폴더 (날짜 + 장소)\n· 위치가 없거나 애매한 사진은 그대로 둠\n살펴보기만 하고, 옮기는 것은 직접 누를 때만.", "살펴보기")
+                "찍은 곳(사진 안의 GPS)으로 나눕니다.\n· 같은 때 같은 곳 사진이 이미 든 폴더가 있으면 그 폴더\n· 맞는 폴더가 없는 사진(여행 등)은 그대로 둠 — 곳별로는 장소 탭에서\n· 위치가 없거나 애매한 사진도 그대로 둠\n살펴보기만 하고, 옮기는 것은 직접 누를 때만.", "살펴보기")
         }
         val kids = arrayListOf<View>(
             ui.label(title, 18f, if (busy != null) ui.accent else ui.text, bold = true).apply { tag = "state"; setPadding(0, ui.dp(10), 0, 0) },
@@ -195,12 +195,32 @@ class SortActivity : Activity() {
             ui.label("$name   ${n(c)}장", 16f, ui.text, bold = true).apply { setPadding(0, ui.dp(10), 0, 0) },
             ui.label(span(g.from, g.to), 12.5f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) },
             ui.label("근거: " + g.why, 13f, if (g.sure) ui.accent else ui.text).apply { setPadding(0, ui.dp(6), 0, 0) },
+            days(g),
             preview(g.entries) { all(g) },
-            ui.label((if (c > 8) "+ ${n(c - 8)}장 더  ·  " else "") + "사진을 누르면 전체를 보고 뺄 사진을 고를 수 있음", 12.5f, ui.sub).apply { setPadding(0, ui.dp(6), 0, ui.dp(8)); setOnClickListener { all(g) } },
+            ui.label((if (c > 8) "+ ${n(c - 8)}장 더  ·  " else "") + "사진을 누르면 날짜별로 전체를 보고 뺄 사진을 고를 수 있음", 12.5f, ui.sub).apply { setPadding(0, ui.dp(6), 0, ui.dp(8)); setOnClickListener { all(g) } },
             ui.row(small("옮기기", true) { moveGroup(g) }.apply { layoutParams = ui.lp(0, weight = 1f) },
                 small(if (g.isNew) "이름 바꾸기" else "다른 폴더") { other(g) }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } },
                 small("아니에요") { Sort.dismiss(this, g.entries.map { it.id }); reload() }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
                 .apply { setPadding(0, 0, 0, ui.dp(10)) })
+    }
+
+    private val dayFmt = SimpleDateFormat("M월 d일 (E)", Locale.KOREA)
+    private val dayKey = SimpleDateFormat("yyyyMMdd", Locale.KOREA)
+    /** 묶음 안의 사진을 찍은 날로 나눔 (날짜순) */
+    private fun byDay(l: List<Sort.Entry>): List<Pair<String, List<Sort.Entry>>> =
+        l.groupBy { if (it.taken > 0) dayKey.format(Date(it.taken)) else "" }.entries.sortedBy { it.key }.map { (k, v) -> (if (k.isEmpty()) "날짜 모름" else dayFmt.format(Date(v.first().taken))) to v }
+
+    /** 카드 안의 날짜 목록: 날마다 장수와 [빼기] — 누르면 그날 사진은 이 묶음에서 빠지고 카메라 폴더에 그대로 */
+    private fun days(g: Sort.Group): View {
+        val col = ui.col().apply { setPadding(0, ui.dp(6), 0, 0) }
+        val ds = byDay(g.entries)
+        if (ds.size < 2) return col
+        for ((label, l) in ds) col.addView(ui.row(
+            ui.label("$label   ${n(l.size)}장", 14f, ui.text).apply { layoutParams = ui.lp(0, weight = 1f) },
+            small("빼기") {
+                Sort.dismiss(this, l.map { it.id }); toast("$label ${n(l.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload()
+            }.apply { layoutParams = LinearLayout.LayoutParams(ui.dp(72), -2) }).apply { setPadding(0, ui.dp(3), 0, ui.dp(3)) })
+        return col
     }
 
     /** 이름 바꾸기(새 폴더) 또는 다른 폴더 고르기 */
@@ -225,44 +245,50 @@ class SortActivity : Activity() {
             }.show()
     }
 
-    /** 묶음 전체 보기: 누른 사진은 '뺌'으로 표시 → 닫을 때 그 사진들은 카메라 폴더에 그대로 */
+    /** 묶음 전체 보기: 찍은 날별로 나눠 보여 줌. 사진을 누르면 그 사진만, 날짜 줄을 누르면 그날 사진을 모두 '뺌'으로 → 닫을 때 뺀 사진은 카메라 폴더에 그대로 */
     private fun all(g: Sort.Group) {
         val out = HashSet<Long>()
-        val size = (resources.displayMetrics.widthPixels - ui.dp(64)) / 4
+        val gap = ui.dp(4)
+        val size = (resources.displayMetrics.widthPixels - ui.dp(80) - gap * 3) / 4
+        val list = ui.col().apply { setPadding(ui.dp(12), ui.dp(4), ui.dp(12), ui.dp(8)) }
         lateinit var dlg: AlertDialog
-        val adapter = object : BaseAdapter() {
-            override fun getCount() = g.entries.size
-            override fun getItem(p: Int) = g.entries[p]
-            override fun getItemId(p: Int) = g.entries[p].id
-            override fun getView(p: Int, v: View?, parent: ViewGroup?): View {
-                val e = g.entries[p]
-                val f = (v as? FrameLayout) ?: FrameLayout(this@SortActivity).apply {
-                    layoutParams = ViewGroup.LayoutParams(size, size)
-                    addView(ImageView(this@SortActivity).apply { scaleType = ImageView.ScaleType.CENTER_CROP }, FrameLayout.LayoutParams(-1, -1))
-                    addView(TextView(this@SortActivity).apply { text = "뺌"; textSize = 13f; setTextColor(android.graphics.Color.WHITE); setBackgroundColor(ui.red); setPadding(ui.dp(6), ui.dp(2), ui.dp(6), ui.dp(2)) },
-                        FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END))
+        val cells = HashMap<Long, Pair<ImageView, TextView>>()
+        val heads = ArrayList<Pair<TextView, List<Sort.Entry>>>()
+        fun paint() {
+            for ((id, v) in cells) { val off = id in out; v.first.alpha = if (off) 0.35f else 1f; v.second.visibility = if (off) View.VISIBLE else View.GONE }
+            for ((t, l) in heads) { val k = l.count { it.id in out }; t.text = if (k == 0) "이 날 모두 빼기" else if (k == l.size) "이 날 다시 넣기" else "뺌 ${k}장 · 이 날 모두 빼기" }
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE)?.text = if (out.isEmpty()) "닫기" else "고른 ${n(out.size)}장 빼기"
+        }
+        for ((label, l) in byDay(g.entries)) {
+            val act = ui.label("", 13f, ui.accent)
+            heads += act to l
+            list.addView(ui.row(ui.label("$label   ${n(l.size)}장", 15f, ui.text, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) }, act).apply {
+                setPadding(0, ui.dp(12), 0, ui.dp(4)); background = ui.press(null)
+                setOnClickListener { if (l.all { it.id in out }) out.removeAll(l.map { it.id }.toSet()) else out.addAll(l.map { it.id }); paint() }
+            })
+            for (rowE in l.chunked(4)) {
+                val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                rowE.forEachIndexed { i, e ->
+                    val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; thumb(this, e.uri) }
+                    val tag = TextView(this).apply { text = "뺌"; textSize = 12f; setTextColor(android.graphics.Color.WHITE); setBackgroundColor(ui.red); setPadding(ui.dp(5), ui.dp(1), ui.dp(5), ui.dp(1)); visibility = View.GONE }
+                    cells[e.id] = iv to tag
+                    r.addView(FrameLayout(this).apply {
+                        addView(iv, FrameLayout.LayoutParams(-1, -1)); addView(tag, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.TOP or android.view.Gravity.END))
+                        layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap }
+                        setOnClickListener { if (!out.remove(e.id)) out += e.id; paint() }
+                    })
                 }
-                val iv = f.getChildAt(0) as ImageView
-                if (iv.tag != e.uri) { iv.setImageDrawable(null); thumb(iv, e.uri) }
-                val off = e.id in out
-                iv.alpha = if (off) 0.35f else 1f
-                f.getChildAt(1).visibility = if (off) View.VISIBLE else View.GONE
-                return f
+                list.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
             }
         }
-        val grid = GridView(this).apply { numColumns = 4; horizontalSpacing = ui.dp(4); verticalSpacing = ui.dp(4); this.adapter = adapter; setPadding(ui.dp(8), ui.dp(8), ui.dp(8), ui.dp(8))
-            setOnItemClickListener { _, _, p, _ ->
-                val id = g.entries[p].id; if (!out.remove(id)) out += id
-                adapter.notifyDataSetChanged()
-                dlg.getButton(AlertDialog.BUTTON_POSITIVE).text = if (out.isEmpty()) "닫기" else "고른 ${out.size}장 빼기"
-            } }
         dlg = AlertDialog.Builder(this).setTitle((if (g.isNew) "새 폴더 「${g.title}」(으)로" else "「${g.title}」 폴더로") + " ${n(g.entries.size)}장")
-            .setMessage("이 폴더에 넣지 않을 사진을 누르세요")
-            .setView(grid)
-            .setPositiveButton("닫기") { _, _ -> if (out.isNotEmpty()) { Sort.dismiss(this, out); toast("${out.size}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() } }
+            .setMessage("넣지 않을 사진이나 날짜를 누르세요")
+            .setView(ScrollView(this).apply { addView(list); layoutParams = ViewGroup.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.5).toInt()); minimumHeight = (resources.displayMetrics.heightPixels * 0.5).toInt() })
+            .setPositiveButton("닫기") { _, _ -> if (out.isNotEmpty()) { Sort.dismiss(this, out); toast("${n(out.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() } }
             .create()
         dlg.show()
-        dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, (resources.displayMetrics.heightPixels * 0.85).toInt())
+        dlg.window?.setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)   // 높이는 내용대로 → 아래 단추가 늘 보이게 (사진 칸은 화면의 50%, 넘치면 스크롤)
+        paint()
     }
 
     // ---------- 설정 ----------
@@ -272,7 +298,7 @@ class SortActivity : Activity() {
         body.addView(card(ui.label(
             "· 같은 때(7일 안) 같은 곳(1km 안)에서 찍은 사진이 이미 든 폴더 → 그 폴더 (가장 믿을 만함)\n" +
             "· 집·학교처럼 자주 가는 곳은 그날 같은 곳 사진을 넣어 둔 폴더가 있을 때만\n" +
-            "· 처음 간 곳에서 여러 장(12장 넘게) 찍었으면 → 새 폴더 (날짜 + 장소)\n" +
+            "· 맞는 폴더가 없는 사진(여행 등) → 그대로 둠 (아래에서 켜면 새 폴더 '날짜 장소'로 제안)\n" +
             "· 위치가 없거나, 두 폴더가 비슷하게 맞거나, 장수가 적으면 → 그대로 둠", 13f, ui.text).apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) }))
 
         body.addView(head("자동"))
@@ -288,6 +314,8 @@ class SortActivity : Activity() {
                 if (!st.auto && !Sort.allowed()) { askAllFiles(); return@item }
                 st.auto = !st.auto; build()
             },
+            item("맞는 폴더가 없는 여행·답사: " + if (st.newFolders) "새 폴더로 제안" else "그대로 둠 (기본)",
+                "켜면 날짜·곳이 이어지는 사진이 12장 넘을 때 새 폴더 '날짜 장소'를 제안합니다. 끄면 여행마다 폴더가 생기지 않고, 곳별로는 장소 탭에서 봅니다 — 누르면 바꿈") { st.newFolders = !st.newFolders; build() },
             item("'모든 파일 접근' 권한: " + if (Sort.allowed()) "허용됨" else "아직 없음",
                 "사진을 옮길 때 필요합니다 (제안을 보기만 할 때는 없어도 됨) — 누르면 설정 화면", if (Sort.allowed()) ui.text else ui.sub) { askAllFiles() },
             Backup.Settings(this).let { bk -> item("서버에서도 따라 옮기기: " + if (bk.followMoves) "켜짐 (기본)" else "꺼짐",
