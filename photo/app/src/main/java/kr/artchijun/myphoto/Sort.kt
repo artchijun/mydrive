@@ -119,13 +119,13 @@ object Sort {
     /** 제안 묶음 하나 (카드 하나) */
     /** kind = Learn.SAME·RULE·TRIP, cands = 곳 규칙의 폴더들 (날짜마다 이 가운데 고름) */
     class Group(val key: String, val title: String, val dst: String, val isNew: Boolean, val why: String, val sure: Boolean, val from: Long, val to: Long, val entries: List<Entry>,
-                val kind: Int = Learn.SAME, val cands: List<String> = emptyList())
+                val kind: Int = Learn.SAME, val cands: List<String> = emptyList(), val rule: Long = 0)
     /** 제안 묶음들 (새것부터) */
     fun groups(ctx: Context): List<Group> {
-        val heads = db(ctx).rawQuery("SELECT grp, MAX(title), MAX(dst), MAX(neu), MAX(why), MAX(sure), MIN(t0), MAX(t1), MAX(kind), MAX(cands) FROM s WHERE state=$SUGGEST GROUP BY grp ORDER BY MAX(t1) DESC", null).use { c ->
-            List(c.count) { c.moveToNext(); arrayOf<Any>(c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3) == 1, c.getString(4) ?: "", c.getInt(5) == 1, c.getLong(6), c.getLong(7), c.getInt(8), c.getString(9) ?: "") } }
+        val heads = db(ctx).rawQuery("SELECT grp, MAX(title), MAX(dst), MAX(neu), MAX(why), MAX(sure), MIN(t0), MAX(t1), MAX(kind), MAX(cands), MAX(rule) FROM s WHERE state=$SUGGEST GROUP BY grp ORDER BY MAX(t1) DESC", null).use { c ->
+            List(c.count) { c.moveToNext(); arrayOf<Any>(c.getString(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getInt(3) == 1, c.getString(4) ?: "", c.getInt(5) == 1, c.getLong(6), c.getLong(7), c.getInt(8), c.getString(9) ?: "", c.getLong(10)) } }
         return heads.map { h -> Group(h[0] as String, h[1] as String, h[2] as String, h[3] as Boolean, h[4] as String, h[5] as Boolean, h[6] as Long, h[7] as Long,
-            entries(ctx, "state=$SUGGEST AND grp=? ORDER BY g.taken, s.id", arrayOf(h[0] as String)), h[8] as Int, (h[9] as String).split('\n').filter { it.isNotEmpty() }) }
+            entries(ctx, "state=$SUGGEST AND grp=? ORDER BY g.taken, s.id", arrayOf(h[0] as String)), h[8] as Int, (h[9] as String).split('\n').filter { it.isNotEmpty() }, h[10] as Long) }
     }
 
     /** 서버의 자리: 사진 번호 → (서버 경로, 백업됨). 백업 기록에 없으면 빠짐 */
@@ -490,6 +490,15 @@ object Sort {
             put("total", 0); put("days", 0); put("t0", 0); put("t1", 0); put("sample", if (photo > 0) "$photo" else "")
         })
         return name.ifEmpty { "이 곳" }
+    }
+    /** 곳 규칙에 폴더 하나 더하기 (지금 떠 있는 그 곳 카드의 단추에도 바로) */
+    fun addRuleFolder(ctx: Context, id: Long, folder: String) {
+        val d = db(ctx)
+        val fs = d.rawQuery("SELECT folders FROM r WHERE id=$id", null).use { c -> if (c.moveToFirst()) (c.getString(0) ?: "").split('\n').filter { it.isNotEmpty() }.map { it.substringBefore('\t') } else return }
+        if (folder in fs) return
+        val all = fs + folder
+        d.execSQL("UPDATE r SET folders=? WHERE id=$id", arrayOf(all.joinToString("\n")))
+        d.execSQL("UPDATE s SET cands=? WHERE state=$SUGGEST AND kind=${Learn.RULE} AND rule=$id", arrayOf(all.joinToString("\n")))
     }
     /** 곳 이름 바꾸기 (그 곳 규칙 카드의 제목도) */
     fun renamePlace(ctx: Context, id: Long, name: String) {

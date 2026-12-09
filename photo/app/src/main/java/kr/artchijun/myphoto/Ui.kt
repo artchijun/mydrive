@@ -82,7 +82,7 @@ class Ui(val a: Activity) {
     }
 
     fun input(hint: String, value: String = "", password: Boolean = false) = EditText(a).apply {
-        this.hint = hint; setText(value); setSingleLine(); textSize = 15f
+        this.hint = hint; setText(value); setSingleLine(); textSize = 15f; setSelection(text.length)   // 미리 채운 글 뒤에 이어 쓰게
         setTextColor(this@Ui.text); setHintTextColor(sub)
         if (password) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
         background = round(panel2, 8, line)

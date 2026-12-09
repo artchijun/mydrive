@@ -277,9 +277,14 @@ class SortActivity : Activity() {
         val kids = arrayListOf<View>(
             ui.label("$name   ${n(c)}장", 16f, ui.text, bold = true).apply { setPadding(0, ui.dp(10), 0, 0) },
             ui.label(span(g.from, g.to), 12.5f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) },
-            ui.label("근거: " + g.why, 13f, if (g.sure) ui.accent else ui.text).apply { setPadding(0, ui.dp(6), 0, 0) })
+            ui.label("근거: " + (if (g.kind == Learn.RULE && g.cands.size > 1) "곳 규칙: 이 곳(1.5km 안) 사진은 ${g.cands.size}개 폴더 가운데 하나로 — 날짜마다 고름" else g.why), 13f, if (g.sure) ui.accent else ui.text).apply { setPadding(0, ui.dp(6), 0, 0) })
         // 지금 자리: 휴대폰 → 옮길 곳, 서버
-        val to = if (g.kind == Learn.RULE && g.cands.size > 1) g.cands.joinToString(" / ") { Learn.leaf(it) } + " (날짜마다)" else g.dst.trimEnd('/')
+        // 옮기면: 폴더가 하나면 그 폴더, 날마다 고르는 카드면 고른 폴더별 날 수
+        val to = if (g.kind == Learn.RULE && g.cands.size > 1) {
+            val per = byDay(g.entries).groupingBy { it.second.first().dst }.eachCount()
+            per.entries.filter { it.key.isNotEmpty() }.sortedByDescending { it.value }.joinToString(" · ") { "${Learn.leaf(it.key)} ${it.value}일" }
+                .let { s -> val none = per[""] ?: 0; listOf(s, if (none > 0) "아직 안 고름 ${none}일" else "").filter { it.isNotEmpty() }.joinToString(" · ") }
+        } else "→ " + g.dst.trimEnd('/')
         val sv = g.entries.mapNotNull { srv[it.id] }
         val done = sv.count { it.second }
         val path = sv.groupingBy { it.first.trimEnd('/') }.eachCount().maxByOrNull { it.value }?.key.orEmpty()
@@ -288,19 +293,17 @@ class SortActivity : Activity() {
             done == c -> "서버   ${path.ifEmpty { "?" }} (백업됨)"
             else -> "서버   ${path.ifEmpty { "?" }} (백업됨 ${n(done)}장 · 안 됨 ${n(c - done)}장)"
         }
-        kids += ui.col(ui.label("휴대폰 ${Learn.WATCH.trimEnd('/')} → $to", 12.5f, ui.text), ui.label(srvLine, 12.5f, ui.sub))
+        fun line(k: String, v: String, color: Int) = ui.row(ui.label(k, 12.5f, ui.sub).apply { layoutParams = LinearLayout.LayoutParams(ui.dp(52), -2) },
+            ui.label(v, 12.5f, color).apply { layoutParams = ui.lp(0, weight = 1f) }).apply { gravity = android.view.Gravity.TOP }
+        kids += ui.col(line("지금", "휴대폰 ${Learn.WATCH.trimEnd('/')}", ui.text), line("", srvLine, ui.text),
+            line("옮기면", to + if (done > 0) "  (서버 사본도 따라 옮김)" else "", ui.accent))
             .apply { background = ui.round(ui.bg, 8); setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6)); layoutParams = ui.lp(top = 8) }
         val ds = byDay(g.entries).let { if (g.kind == Learn.RULE) it.reversed() else it }   // 곳 카드는 오래 걸치므로 새 날부터
         if (g.kind == Learn.RULE && g.cands.size > 1) {
             // 모두 한 폴더로: 누르면 이 카드의 모든 날을 그 폴더로 (날마다 다시 바꿀 수 있음)
             val all = g.entries.map { it.dst }.toSet().singleOrNull().orEmpty()
-            val row = ui.row().apply { setPadding(0, ui.dp(4), 0, 0) }
-            g.cands.forEachIndexed { i, f ->
-                row.addView(small((if (f == all) "✓ " else "") + Learn.leaf(f), f == all) { Sort.pickDay(this, g.entries.map { it.id }, if (f == all) "" else f); reload() }
-                    .apply { layoutParams = ui.lp(0, weight = 1f).apply { if (i > 0) leftMargin = ui.dp(6) } })
-            }
             kids += ui.label("모든 날을 한 폴더로 (아래에서 날마다 바꿀 수 있음)", 12.5f, ui.sub).apply { setPadding(0, ui.dp(10), 0, 0) }
-            kids += row
+            kids += chipRows(g, all, g.entries.map { it.id })
         }
         val more = g.key + "#days"
         val shown = if (ds.size > 10 && more !in opened) ds.take(10) else ds
@@ -334,19 +337,14 @@ class SortActivity : Activity() {
         val col = ui.col().apply { setPadding(0, ui.dp(10), 0, 0) }
         val tag = if (g.kind == Learn.TRIP) l.firstOrNull { it.tag.isNotEmpty() }?.tag.orEmpty() else ""
         col.addView(ui.row(
-            ui.label("$label · ${n(l.size)}장" + (if (tag.isNotEmpty()) " · $tag" else ""), 14f, ui.text, bold = true).apply {
+            ui.label("$label · ${n(l.size)}장" + (if (tag.isNotEmpty()) " · $tag" else "") +
+                (if (g.kind == Learn.RULE && g.cands.size > 1) "  → " + l.first().dst.let { if (it.isEmpty()) "아직 안 고름" else Learn.leaf(it) } else ""), 14f, ui.text, bold = true).apply {
                 layoutParams = ui.lp(0, weight = 1f); setOnClickListener { if (!opened.remove(key)) opened += key; build() } },
             small("빼기") { Sort.dismiss(this, l.map { it.id }); toast("$label ${n(l.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() }
                 .apply { layoutParams = LinearLayout.LayoutParams(ui.dp(64), -2) }))
         if (g.kind == Learn.RULE) {
             val cur = l.first().dst
-            val chips = ui.row().apply { setPadding(0, ui.dp(4), 0, 0) }
-            g.cands.forEachIndexed { i, f ->
-                chips.addView(small((if (f == cur) "✓ " else "") + Learn.leaf(f), f == cur) {
-                    Sort.pickDay(this, l.map { it.id }, if (f == cur) "" else f); reload()
-                }.apply { layoutParams = ui.lp(0, weight = 1f).apply { if (i > 0) leftMargin = ui.dp(6) } })
-            }
-            col.addView(chips)
+            col.addView(chipRows(g, cur, l.map { it.id }))
             val note = l.first().tag
             if (note.isNotEmpty() && note != "규칙") col.addView(ui.label(if (cur.isEmpty()) "근거 없음 — 폴더를 골라 주세요" else if (note == "고르세요") "직접 고름" else "미리 고름: $note", 12f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) })
         }
@@ -376,6 +374,44 @@ class SortActivity : Activity() {
         }
         if (open && l.size > 4) col.addView(ui.label("접기 ▲", 12.5f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0); setOnClickListener { opened.remove(key); build() } })
         return col
+    }
+
+    /** 폴더 단추들 (4개씩 줄) + [＋]: 누르면 그 사진들(ids)을 그 폴더로 고름, 다시 누르면 풂 */
+    private fun chipRows(g: Sort.Group, cur: String, ids: List<Long>): View {
+        val col = ui.col()
+        val items = g.cands.map { it as String? } + null
+        for (part in items.chunked(4)) {
+            val row = ui.row().apply { setPadding(0, ui.dp(4), 0, 0) }
+            part.forEachIndexed { i, f ->
+                val b = if (f == null) small("＋") { addFolder(g, ids) }
+                        else small((if (f == cur) "✓ " else "") + Learn.leaf(f), f == cur) { Sort.pickDay(this, ids, if (f == cur) "" else f); reload() }
+                            .apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+                row.addView(b.apply { layoutParams = ui.lp(0, weight = 1f).apply { if (i > 0) leftMargin = ui.dp(6) } })
+            }
+            for (k in part.size until 4) row.addView(View(this).apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
+            col.addView(row)
+        }
+        return col
+    }
+
+    /** [＋]: 있는 폴더를 고르거나 새 폴더를 만들어 이 사진들을 그리로. '이 곳 규칙에도 넣기'면 다음에도 단추로 */
+    private fun addFolder(g: Sort.Group, ids: List<Long>) {
+        val fs = st.folders.filter { it !in g.cands }.sortedBy { it.lowercase() }
+        val keep = android.widget.CheckBox(this).apply { text = "이 곳 규칙에도 넣기 (다음에도 단추로)"; isChecked = true; setTextColor(ui.text) }
+        fun apply(f: String) {
+            if (keep.isChecked && g.rule > 0) Sort.addRuleFolder(this, g.rule, f)
+            Sort.pickDay(this, ids, f); reload()
+        }
+        AlertDialog.Builder(this).setTitle("어느 폴더로? (${n(ids.size)}장)")
+            .setView(ui.col(keep).apply { setPadding(ui.dp(20), ui.dp(4), ui.dp(20), 0) })
+            .setItems((listOf("＋ 새 폴더 만들기") + fs.map { it.trimEnd('/').removePrefix("DCIM/") }).toTypedArray()) { _, k ->
+                if (k > 0) { apply(fs[k - 1]); return@setItems }
+                val e = ui.input("폴더 이름", SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(Date(g.entries.firstOrNull { it.id in ids }?.taken ?: g.from)) + " ")
+                AlertDialog.Builder(this).setTitle("새 폴더").setMessage("DCIM 아래에 만듭니다 (옮길 때 생김)")
+                    .setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
+                    .setPositiveButton("정하기") { _, _ -> val f = Learn.clean(e.text.toString()); if (f.isEmpty()) toast("폴더 이름을 적어 주세요") else apply("DCIM/$f/") }
+                    .setNegativeButton("그만", null).show()
+            }.setNegativeButton("그만", null).show()
     }
 
     /** 크게 보기: 두 손가락·두 번 눌러 키움, 옆으로 밀면 그날 앞·뒤 사진, 위에 지금 자리 */
