@@ -39,11 +39,12 @@ class LearnTest {
         assertTrue(p.why.startsWith("같은 때"))
     }
 
-    @Test fun 다른_때라도_그_곳_사진이_몰린_폴더면_제안() {
-        val trip = (0 until 5).map { spot(site, t0 + it * h) }
-        val folders = (0 until 4).map { placed("DCIM/답사/", site, t0 - 400 * d) } + placed("DCIM/WORK/", site, t0 - 500 * d)
-        val p = Learn.plan(trip, folders).single()
-        assertEquals("DCIM/답사/", p.folder); assertFalse(p.sure)
+    @Test fun 다른_때_같은_곳_폴더로는_넣지_않음() {
+        // 몇 해 전 같은 곳 사진이 든 폴더(예: 20221229 제주도여행)에 이번 여행 사진을 넣지 않음 → 장수가 넉넉하면 새 폴더
+        val folders = (0 until 4).map { placed("DCIM/20221229 제주도여행/", site, t0 - 400 * d) }
+        assertTrue(Learn.plan((0 until 5).map { spot(site, t0 + it * h) }, folders).isEmpty())
+        val p = Learn.plan((0 until 15).map { spot(site, t0 + it * h) }, folders).single()
+        assertNull(p.folder)
     }
 
     @Test fun 두_폴더가_비슷하면_고르지_않고_적으면_그대로() {
