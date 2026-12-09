@@ -23,7 +23,7 @@ object Learn {
     }
     class Guess(val folder: String?, val sure: Boolean, val scores: List<Score>)
 
-    const val PLACE = 0.08f; const val TIME = 0.08f
+    const val PLACE = 0.05f; const val TIME = 0.05f
     private const val NEAR_M = 200.0; private const val SOON_MS = 3 * 3600_000L
 
     fun dot(a: FloatArray, b: FloatArray): Float { var s = 0f; val n = minOf(a.size, b.size); for (i in 0 until n) s += a[i] * b[i]; return s }
@@ -46,16 +46,18 @@ object Learn {
         }.sortedByDescending { it.total }
 
     /**
-     * 어느 폴더인가. lo 이상이면 제안, hi 이상이고 둘째보다 gap 넘게 앞서면 확실.
+     * 어느 폴더인가. 가장 높은 폴더가 lo 이상이고 둘째보다 gap 넘게 앞서면 제안, hi 이상이고 sureGap 넘게 앞서면 확실.
+     * 둘째와 비슷하면(헷갈리는 사진) 제안하지 않음 — 틀린 제안보다 그대로 두는 편이 나음.
      * 본보기가 3장 미만인 폴더는 짐작하지 않음 (한두 장으로는 우연히 닮은 것과 못 가림).
+     * 기준값은 가상 휴대폰에서 다섯 종류 사진으로 재어 정함: 맞는 폴더는 닮음 0.2~0.3, 다른 폴더는 0.05~0.12 쯤 (이 그림 비교 모델은 값이 낮게 나옴).
      */
-    fun guess(p: Photo, examples: List<Example>, lo: Float = 0.50f, hi: Float = 0.68f, gap: Float = 0.07f): Guess {
+    fun guess(p: Photo, examples: List<Example>, lo: Float = 0.17f, hi: Float = 0.25f, gap: Float = 0.07f, sureGap: Float = 0.12f): Guess {
         val enough = examples.groupBy { it.folder }.filter { it.value.size >= 3 }.values.flatten()
         val s = scores(p, enough)
         val best = s.firstOrNull() ?: return Guess(null, false, s)
-        if (best.total < lo) return Guess(null, false, s)
-        val second = s.getOrNull(1)?.total ?: 0f
-        return Guess(best.folder, best.total >= hi && best.total - second >= gap, s)
+        val lead = best.total - (s.getOrNull(1)?.total ?: 0f)
+        if (best.total < lo || lead < gap) return Guess(null, false, s)
+        return Guess(best.folder, best.total >= hi && lead >= sureGap, s)
     }
 
     /** 어느 폴더와도 안 닮아 남은 사진 한 장 */
@@ -94,7 +96,12 @@ object Learn {
     }
 
     /** 숫자 줄 ↔ 적어 두는 꼴 (작게: 한 숫자를 1바이트로) */
-    fun pack(v: FloatArray) = ByteArray(v.size) { (v[it].coerceIn(-1f, 1f) * 127f).toInt().toByte() }
+    fun pack(v: FloatArray): ByteArray {
+        // 칸이 많으면(1024칸) 칸마다 값이 아주 작음 → 가장 큰 값을 127 에 맞춰 늘려 적음 (읽을 때 길이를 다시 1로 맞추므로 늘린 것은 상관없음)
+        var m = 0f; for (x in v) if (kotlin.math.abs(x) > m) m = kotlin.math.abs(x)
+        if (m <= 0f) return ByteArray(v.size)
+        return ByteArray(v.size) { Math.round(v[it] / m * 127f).toByte() }
+    }
     fun unpack(b: ByteArray) = unit(FloatArray(b.size) { b[it] / 127f })
 
     /** 폴더 이름으로 못 쓰는 글자를 뺌 */

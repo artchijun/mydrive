@@ -55,11 +55,14 @@ object Sort {
         var auto: Boolean get() = pf.bool("sort_auto", false); set(v) = pf.putBool("sort_auto", v)
         /** 얼마나 닮아야 제안할지: 0 까다롭게 · 1 보통 · 2 넉넉하게 */
         var level: Int get() = pf.int("sort_level", 1).coerceIn(0, 2); set(v) = pf.putInt("sort_level", v)
-        val lo: Float get() = floatArrayOf(0.56f, 0.50f, 0.44f)[level]
-        val hi: Float get() = lo + 0.18f
+        val lo: Float get() = floatArrayOf(0.21f, 0.17f, 0.13f)[level]
+        val hi: Float get() = lo + 0.08f
         var lastMsg: String get() = pf.str("sort_msg", ""); set(v) = pf.putStr("sort_msg", v)
         var lastRun: Long get() = pf.long("sort_last", 0); set(v) = pf.putLong("sort_last", v)
     }
+
+    /** 오류의 까닭 (감싼 오류는 속의 것까지) */
+    fun cause(e: Throwable): String { var x = e; while (x.cause != null && x.cause !== x) x = x.cause!!; return (x.message ?: x.javaClass.simpleName) + (if (x !== e) " (${e.javaClass.simpleName})" else "") }
 
     /** 다른 앱이 만든 사진을 묻지 않고 옮길 수 있나 */
     fun allowed(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
@@ -261,7 +264,8 @@ object Sort {
                 }
             } finally { try { em.close() } catch (e: Exception) {} }
         } catch (e: Throwable) {
-            return end(Result(moved, suggested, kept, failed, false, "정리하다 멈췄습니다: ${e.message ?: e.javaClass.simpleName}"))
+            android.util.Log.e("Myphoto", "자동 정리", e)
+            return end(Result(moved, suggested, kept, failed, false, "정리하다 멈췄습니다: ${cause(e)}"))
         } finally { running = false }
         val parts = ArrayList<String>()
         if (moved > 0) parts += "옮김 ${moved}장 (" + byFolder.entries.joinToString(", ") { Learn.leaf(it.key) + " " + it.value } + ")"

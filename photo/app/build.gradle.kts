@@ -18,8 +18,8 @@ android {
         applicationId = "kr.artchijun.myphoto"
         minSdk = 29          // 안드로이드 10 이상
         targetSdk = 35
-        versionCode = 30
-        versionName = "0.3.4"
+        versionCode = 31
+        versionName = "0.3.5"
         // 그림 인식 엔진은 기기 종류마다 따로 들어 있어 크다 → 요즘 휴대폰(64비트 ARM)용만 넣음 (앱 크기 46MB → 약 15MB)
         ndk { abiFilters += "arm64-v8a" }
     }
@@ -35,7 +35,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfigs.findByName("release")?.let { signingConfig = it }
             // 시험용: ./gradlew assembleRelease -PshrinkTest — 출시판 그대로를 디버그 열쇠로 서명 (기기에 깔린 디버그판 위에 덮어 깔아 로그인을 지우지 않고 확인)
             if (project.hasProperty("shrinkTest")) signingConfig = signingConfigs.getByName("debug")
