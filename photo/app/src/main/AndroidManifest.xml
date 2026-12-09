@@ -17,6 +17,8 @@
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.ACCESS_WIFI_STATE" />
+    <!-- 새 사진 자동 정리: 카메라가 찍은 사진을 묻지 않고 다른 폴더로 옮기려면 필요 (쓰는 사람이 설정에서 직접 허용) -->
+    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
 
     <!-- 집 안 주소(http://192.168.x.x:5000)로도 연결하려고 http 허용. 밖 주소는 https -->
     <application
@@ -42,9 +44,11 @@
         <activity android:name=".BucketPickActivity" android:exported="false" />
         <activity android:name=".BackupListActivity" android:exported="false" />
         <activity android:name=".DupActivity" android:exported="false" />
+        <activity android:name=".SortActivity" android:exported="false" />
 
         <service android:name=".BackupService" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name=".BackupJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
+        <service android:name=".SortJob" android:exported="false" android:permission="android.permission.BIND_JOB_SERVICE" />
         <receiver android:name=".BootReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED" />

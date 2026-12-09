@@ -115,7 +115,7 @@ class BackupService : Service() {
 }
 
 class BootReceiver : BroadcastReceiver() {
-    override fun onReceive(ctx: Context, i: Intent) { BackupSchedule.schedule(ctx) }
+    override fun onReceive(ctx: Context, i: Intent) { BackupSchedule.schedule(ctx); SortSchedule.schedule(ctx) }
 }
 
 /** 알림: 백업 중(진행) · 끝(요약) */

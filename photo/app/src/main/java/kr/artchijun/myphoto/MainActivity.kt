@@ -142,9 +142,10 @@ class MainActivity : Activity() {
         val pm = android.widget.PopupMenu(this, anchor)
         pm.menu.add(0, 1, 0, "공간 확보 (백업된 사진을 휴대폰에서 지우기)")
         pm.menu.add(0, 2, 1, "중복 정리 (서버)")
-        pm.menu.add(0, 3, 2, "설정")
+        pm.menu.add(0, 4, 2, "새 사진 자동 정리 (찍은 사진을 폴더로 나누기)")
+        pm.menu.add(0, 3, 3, "설정")
         pm.setOnMenuItemClickListener { mi ->
-            startActivity(Intent(this, when (mi.itemId) { 1 -> FreeUpActivity::class.java; 2 -> DupActivity::class.java; else -> SettingsActivity::class.java })); true
+            startActivity(Intent(this, when (mi.itemId) { 1 -> FreeUpActivity::class.java; 2 -> DupActivity::class.java; 4 -> SortActivity::class.java; else -> SettingsActivity::class.java })); true
         }
         pm.show()
     }
@@ -457,7 +458,12 @@ class MainActivity : Activity() {
         paint(if (Tags.isRunning) Tags.progress else Tags.Progress(n, n, false))
         // 이미 나눠 둔 것이 있으면: Wi-Fi 일 때 새로 들어온 사진만 조용히 이어서
         if (n > 0 && !Tags.isRunning && getSystemService(android.net.ConnectivityManager::class.java)?.isActiveNetworkMetered == false) Tags.start(this)
-        return ui.col(bar, holder.apply { layoutParams = ui.lp(h = 0, weight = 1f) })
+        // 새 사진 자동 정리(휴대폰 폴더로 나누기)로 가는 줄
+        val sortOn = Sort.Settings(this).on
+        val sortRow = ui.row(ui.label("새 사진 자동 정리 (찍은 사진을 휴대폰 폴더로 나누기)", 13f, ui.text).apply { layoutParams = ui.lp(0, weight = 1f) },
+            ui.label(if (sortOn) "켜짐 ›" else "꺼짐 ›", 13f, if (sortOn) ui.accent else ui.sub))
+            .apply { setPadding(ui.dp(16), ui.dp(10), ui.dp(16), ui.dp(10)); background = ui.press(ui.round(ui.panel2, 0)); setOnClickListener { startActivity(Intent(this@MainActivity, SortActivity::class.java)) } }
+        return ui.col(bar, sortRow, holder.apply { layoutParams = ui.lp(h = 0, weight = 1f) })
     }
 
     private fun personPage(): View = groupPage({ ph.persons(ns) }, true) { g -> push(g.name.ifEmpty { "이름 없음" } to timelineFor(mapOf("person_id" to g.id))) }

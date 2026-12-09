@@ -171,7 +171,11 @@ object Backup {
                         if (size <= 0) continue
                         val key = id * 2 + video   // 사진·동영상 번호가 겹치지 않게
                         seen += key
-                        val cur = d.rawQuery("SELECT size, mtime FROM media WHERE id=?", arrayOf(key.toString())).use { r -> if (r.moveToFirst()) r.getLong(0) to r.getLong(1) else null }
+                        var curRel: String? = null
+                        val cur = d.rawQuery("SELECT size, mtime, rel FROM media WHERE id=?", arrayOf(key.toString())).use { r -> if (r.moveToFirst()) { curRel = r.getString(2); r.getLong(0) to r.getLong(1) } else null }
+                        // 휴대폰 안에서 다른 폴더로 옮긴 사진(자동 정리 등): 자리만 고쳐 적음 — 아직 안 올렸으면 새 자리의 폴더로 올라감
+                        val rel = c.getString(1) ?: ""
+                        if (cur != null && curRel != rel) d.update("media", ContentValues().apply { put("rel", rel) }, "id=?", arrayOf(key.toString()))
                         if (cur == null) {
                             d.insert("media", null, ContentValues().apply {
                                 put("id", key); put("video", video); put("rel", c.getString(1) ?: ""); put("name", c.getString(2) ?: "$id")
