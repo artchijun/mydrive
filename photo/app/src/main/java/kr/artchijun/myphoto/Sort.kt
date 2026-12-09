@@ -38,7 +38,7 @@ import java.io.File
  * 다른 앱(카메라)이 만든 사진을 묻지 않고 옮기려면 '모든 파일 접근' 권한이 필요 (안드로이드 11 이상).
  */
 object Sort {
-    const val MOVED = 0; const val UNDONE = 1; const val KEPT = 2; const val FAILED = 3; const val SUGGEST = 4
+    const val MOVED = 0; const val UNDONE = 1; const val KEPT = 2; const val FAILED = 3; const val SUGGEST = 4; const val NOGROUP = 5
     /** 찍은 직후에는 카메라 앱이 아직 사진을 다듬는 중일 수 있어 조금 기다림 */
     private const val SETTLE_MS = 20_000L
     /** 폴더마다 본보기로 삼는 사진 수 (최근 것부터) */
@@ -65,10 +65,11 @@ object Sort {
     fun allowed(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
 
     // ---------- 적어 두기 ----------
-    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sort.db", null, 2) {
+    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sort.db", null, 3) {
         override fun onCreate(d: SQLiteDatabase) {
-            // 새 사진마다 한 줄. id = 사진 번호(MediaStore). state: 0 옮김 · 1 되돌림 · 2 그대로 둠 · 3 못 옮김 · 4 제안(기다림)
-            d.execSQL("CREATE TABLE s(id INTEGER PRIMARY KEY, name TEXT, src TEXT, dst TEXT, why TEXT, at INTEGER, state INTEGER, err TEXT)")
+            // 본 사진마다 한 줄. id = 사진 번호(MediaStore). state: 0 옮김 · 1 되돌림 · 2 그대로 둠(닮은 폴더 없음) · 3 못 옮김 · 4 제안(기다림) · 5 그대로 둠(새 폴더 제안도 안 함)
+            // vec·lat·lon·taken = 그 사진의 모습·곳·때 (남은 사진끼리 묶어 새 폴더를 제안하려고 적어 둠)
+            d.execSQL("CREATE TABLE s(id INTEGER PRIMARY KEY, name TEXT, src TEXT, dst TEXT, why TEXT, at INTEGER, state INTEGER, err TEXT, vec BLOB, lat REAL, lon REAL, taken INTEGER)")
             d.execSQL("CREATE INDEX s_at ON s(state, at)")
             // 본보기: 배울 폴더에 들어 있는 사진의 모습(숫자 줄) · 곳 · 때
             d.execSQL("CREATE TABLE ex(id INTEGER PRIMARY KEY, folder TEXT, vec BLOB, lat REAL, lon REAL, taken INTEGER)")
@@ -88,10 +89,11 @@ object Sort {
             List(c.count) { c.moveToNext(); Entry(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getLong(5), c.getInt(6), c.getString(7) ?: "") }
         }
     fun count(ctx: Context, state: Int): Int = db(ctx).rawQuery("SELECT COUNT(*) FROM s WHERE state=$state", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
-    private fun note(ctx: Context, id: Long, name: String, src: String, dst: String, why: String, state: Int, err: String = "") {
+    private fun note(ctx: Context, id: Long, name: String, src: String, dst: String, why: String, state: Int, err: String = "", p: Learn.Photo? = null) {
         db(ctx).insertWithOnConflict("s", null, ContentValues().apply {
             put("id", id); put("name", name); put("src", src); put("dst", dst); put("why", why)
             put("at", System.currentTimeMillis()); put("state", state); put("err", err)
+            if (p != null) { put("vec", Learn.pack(p.vec)); put("taken", p.taken); if (!p.lat.isNaN()) { put("lat", p.lat); put("lon", p.lon) } }
         }, SQLiteDatabase.CONFLICT_REPLACE)
     }
     /** 폴더마다 본보기 수 */
@@ -202,14 +204,15 @@ object Sort {
     /**
      * 카메라 폴더의 새 사진을 보고 폴더를 짐작함 → 제안으로 적어 두거나(기본), 확실하면 옮김('자동'일 때).
      * later = 아직 다듬는 중인 사진이 있어 조금 뒤 다시 봐야 함. force = 화면에서 [지금 정리]를 눌렀을 때 (기다림 없이)
+     * old = 예전 사진에도 적용: 켠 때보다 앞선 카메라 폴더 사진까지 봄 (한 번에 새것부터 2000장, 옮기지 않고 제안만)
      */
-    fun run(ctx: Context, stop: () -> Boolean = { false }, force: Boolean = false, onLearn: ((LearnProgress) -> Unit)? = null): Result {
+    fun run(ctx: Context, stop: () -> Boolean = { false }, force: Boolean = false, onLearn: ((LearnProgress) -> Unit)? = null, old: Boolean = false, onLook: ((Int, Int) -> Unit)? = null): Result {
         val st = Settings(ctx)
         fun end(r: Result): Result { st.lastMsg = r.msg; st.lastRun = System.currentTimeMillis(); return r }
         if (!st.on && !force) return Result(0, 0, 0, 0, false, "꺼져 있음")
         if (st.folders.isEmpty()) return end(Result(0, 0, 0, 0, false, "배울 폴더를 골라 주세요"))
         synchronized(this) { if (running) return Result(0, 0, 0, 0, true, "이미 정리하는 중"); running = true }
-        var moved = 0; var suggested = 0; var kept = 0; var failed = 0; var later = false
+        var moved = 0; var suggested = 0; var kept = 0; var failed = 0; var later = false; var fresh2000 = false
         val byFolder = LinkedHashMap<String, Int>()
         try {
             val d = db(ctx)
@@ -218,11 +221,11 @@ object Sort {
                 learn(ctx, em, stop, onLearn)
                 class New(val id: Long, val name: String, val added: Long, val taken: Long)
                 val fresh = ArrayList<New>()
-                if (st.on) ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                if (st.on || old) ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                     arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.IS_PENDING, MediaStore.MediaColumns.SIZE, MediaStore.MediaColumns.DATE_TAKEN),
-                    "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DATE_ADDED}>=?", arrayOf(Learn.WATCH, (st.since / 1000).toString()),
+                    "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DATE_ADDED}>=?", arrayOf(Learn.WATCH, (if (old) 0 else st.since / 1000).toString()),
                     "${MediaStore.MediaColumns.DATE_ADDED} DESC")?.use { c ->
-                    while (c.moveToNext() && fresh.size < 300) {
+                    while (c.moveToNext() && fresh.size < (if (old) 2000 else 300)) {
                         val id = c.getLong(0)
                         if (d.rawQuery("SELECT 1 FROM s WHERE id=$id", null).use { it.count > 0 }) continue   // 이미 본 사진
                         if (c.getInt(3) == 1 || c.getLong(4) <= 0) { later = true; continue }                // 아직 쓰는 중
@@ -230,22 +233,25 @@ object Sort {
                         fresh += New(id, c.getString(1) ?: "$id", added, if (c.isNull(5) || c.getLong(5) <= 0) added else c.getLong(5))
                     }
                 }
+                fresh2000 = old && fresh.size >= 2000
                 if (fresh.isNotEmpty()) {
                     val ex = examples(ctx)
-                    for (f in fresh) {
+                    for ((i, f) in fresh.withIndex()) {
                         if (stop()) { later = true; break }
+                        onLook?.invoke(i, fresh.size)
                         if (!force && System.currentTimeMillis() - f.added < SETTLE_MS) { later = true; continue }
                         val v = look(ctx, em, f.id)
                         if (v == null) { later = true; continue }   // 미리보기를 아직 못 읽음 → 다음에 다시
                         val g = place(ctx, f.id)
-                        val guess = Learn.guess(Learn.Photo(v, g?.get(0) ?: Double.NaN, g?.get(1) ?: Double.NaN, f.taken), ex, st.lo, st.hi)
+                        val photo = Learn.Photo(v, g?.get(0) ?: Double.NaN, g?.get(1) ?: Double.NaN, f.taken)
+                        val guess = Learn.guess(photo, ex, st.lo, st.hi)
                         val to = guess.folder
                         val top = guess.scores.take(2).joinToString(" / ") { Learn.leaf(it.folder) + " " + why(it) }
-                        if (to == null) { note(ctx, f.id, f.name, Learn.WATCH, "", top, KEPT); kept++; continue }
-                        if (!(st.auto && guess.sure && allowed())) { note(ctx, f.id, f.name, Learn.WATCH, to, why(guess.scores.first()), SUGGEST); suggested++; continue }
+                        if (to == null) { note(ctx, f.id, f.name, Learn.WATCH, "", top, KEPT, p = photo); kept++; continue }
+                        if (old || !(st.auto && guess.sure && allowed())) { note(ctx, f.id, f.name, Learn.WATCH, to, why(guess.scores.first()), SUGGEST, p = photo); suggested++; continue }
                         try {
                             move(ctx, f.id, f.name, to)
-                            note(ctx, f.id, f.name, Learn.WATCH, to, why(guess.scores.first()), MOVED)
+                            note(ctx, f.id, f.name, Learn.WATCH, to, why(guess.scores.first()), MOVED, p = photo)
                             moved++; byFolder[to] = (byFolder[to] ?: 0) + 1
                             keepBackedUp(ctx, to)
                         } catch (e: Exception) {
@@ -261,6 +267,7 @@ object Sort {
         if (moved > 0) parts += "옮김 ${moved}장 (" + byFolder.entries.joinToString(", ") { Learn.leaf(it.key) + " " + it.value } + ")"
         if (suggested > 0) parts += "제안 ${suggested}장"
         if (kept > 0) parts += "닮은 폴더 없음 ${kept}장"
+        if (old && fresh2000) parts += "아직 남은 예전 사진이 있습니다 — 한 번 더 누르면 이어서"
         if (failed > 0) parts += "못 옮김 ${failed}장 — " + (recent(ctx, 1, FAILED).firstOrNull()?.err ?: "")
         val msg = if (parts.isNotEmpty()) parts.joinToString(" · ") else if (later) "새 사진을 조금 뒤에 다시 봅니다" else "새 사진이 없습니다"
         return end(Result(moved, suggested, kept, failed, later, msg))
@@ -273,6 +280,37 @@ object Sort {
         keepBackedUp(ctx, to)
         null
     } catch (ex: Exception) { ex.message ?: ex.javaClass.simpleName }
+
+    /** 아직 보지 않은 카메라 폴더의 예전 사진 수 ('예전 사진에도 적용'에 보여 줌) */
+    fun unseen(ctx: Context): Int {
+        val seen = db(ctx).rawQuery("SELECT id FROM s", null).use { c -> HashSet<Long>().apply { while (c.moveToNext()) add(c.getLong(0)) } }
+        var n = 0
+        ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID), "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(Learn.WATCH), null)?.use { c ->
+            while (c.moveToNext()) if (c.getLong(0) !in seen) n++ }
+        return n
+    }
+
+    // ---------- 새 폴더 제안 ----------
+    class Idea(val entries: List<Entry>, val from: Long, val to: Long, val why: String)
+    /** 어느 폴더와도 안 닮아 남은 사진 가운데 한데 묶을 만한 것들 (많은 것부터) */
+    fun ideas(ctx: Context): List<Idea> {
+        val rows = db(ctx).rawQuery("SELECT id, name, src, dst, why, at, state, err, vec, lat, lon, taken FROM s WHERE state=$KEPT AND vec IS NOT NULL", null).use { c ->
+            List(c.count) { c.moveToNext()
+                Entry(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getLong(5), c.getInt(6), c.getString(7) ?: "") to
+                    Learn.Loose(c.getLong(0), Learn.unpack(c.getBlob(8)), if (c.isNull(9)) Double.NaN else c.getDouble(9), if (c.isNull(10)) Double.NaN else c.getDouble(10), c.getLong(11)) } }
+        val byId = rows.associate { it.first.id to it.first }
+        return Learn.groups(rows.map { it.second }).map { g -> Idea(g.ids.mapNotNull { byId[it] }, g.from, g.to, g.why) }
+    }
+    /** 새 폴더를 만들어 묶음을 옮기고, 그 폴더를 배울 폴더에 넣음. 옮긴 장수와 못 옮긴 장수 */
+    fun makeFolder(ctx: Context, idea: Idea, name: String): Pair<Int, Int> {
+        val to = "DCIM/" + Learn.clean(name) + "/"
+        var ok = 0; var bad = 0
+        for (e in idea.entries) if (accept(ctx, e, to) == null) ok++ else bad++
+        if (ok > 0) { val st = Settings(ctx); st.folders = st.folders + to }
+        return ok to bad
+    }
+    /** 이 묶음은 새 폴더로 제안하지 않음 */
+    fun dropIdea(ctx: Context, idea: Idea) { val d = db(ctx); for (part in idea.entries.map { it.id }.chunked(500)) d.execSQL("UPDATE s SET state=$NOGROUP WHERE id IN (${part.joinToString(",")})") }
 
     /** 제안을 물림: 카메라 폴더에 그대로 둠 (다시 제안하지 않음) */
     fun dismiss(ctx: Context, e: Entry) { db(ctx).execSQL("UPDATE s SET state=$KEPT, at=${System.currentTimeMillis()} WHERE id=${e.id}") }

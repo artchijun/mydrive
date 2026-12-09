@@ -50,4 +50,22 @@ class LearnTest {
         assertEquals("음식", Learn.clean("  음/식:* "))
         assertTrue(Learn.covered(setOf("DCIM/Camera/"), "DCIM/Camera/a/")); assertFalse(Learn.covered(setOf("DCIM/Camera/"), "DCIM/WORK/"))
     }
+    @Test fun 새_폴더감_찾기() {
+        val h = 3600_000L; val t = 1_700_000_000_000L
+        val items = ArrayList<Learn.Loose>()
+        // 하루 답사: 30분 간격 7장, 같은 곳
+        for (i in 0 until 7) items += Learn.Loose(100L + i, v(1f, i * 0.3f, 0.2f), 48.74 + i * 0.0005, 9.10, t + i * h / 2)
+        // 열흘 뒤 드문드문 찍은, 서로 닮은 사진 6장 (하루 한 장)
+        for (i in 0 until 6) items += Learn.Loose(200L + i, v(0f, 0.05f * i, 1f), nan, nan, t + 10 * 24 * h + i * 24 * h)
+        // 제각각인 사진 3장
+        items += Learn.Loose(300, v(1f, 0f, 0f), nan, nan, t + 40 * 24 * h); items += Learn.Loose(301, v(0f, 1f, 0f), nan, nan, t + 50 * 24 * h); items += Learn.Loose(302, v(-1f, 0f, 0f), nan, nan, t + 60 * 24 * h)
+        val g = Learn.groups(items)
+        assertEquals(2, g.size)
+        assertEquals((100L..106L).toList(), g[0].ids.sorted()); assertEquals("같은 때 · 같은 곳", g[0].why)
+        assertEquals((200L..205L).toList(), g[1].ids.sorted()); assertEquals("닮은 사진", g[1].why)
+        // 같은 무렵이라도 곳이 멀어지면 끊음 (5장 + 5장 → 둘 다 모자람)
+        val split = (0 until 10).map { Learn.Loose(it.toLong(), v(it.toFloat(), 1f, -it.toFloat()), if (it < 5) 48.74 else 48.90, 9.10, t + it * h / 4) }
+        assertTrue(Learn.groups(split).none { it.why.startsWith("같은 때") })
+        assertTrue(Learn.groups(emptyList()).isEmpty())
+    }
 }

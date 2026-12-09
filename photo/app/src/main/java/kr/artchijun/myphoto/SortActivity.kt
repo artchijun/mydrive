@@ -29,6 +29,9 @@ class SortActivity : Activity() {
     private val bg = Executors.newSingleThreadExecutor()
     private val thumbs = Executors.newFixedThreadPool(2)
     private var busy: String? = null   // 배우는 중·정리 중일 때 위에 보이는 글
+    private var ideas: List<Sort.Idea> = emptyList()   // 새 폴더 제안 (뒤에서 계산해 둠)
+    private var unseen = -1                            // 아직 보지 않은 예전 사진 수
+    @Volatile private var quit = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -41,8 +44,17 @@ class SortActivity : Activity() {
         ui.insets(root)
         setContentView(root)
     }
-    override fun onResume() { super.onResume(); build() }
-    override fun onDestroy() { super.onDestroy(); bg.shutdownNow(); thumbs.shutdownNow() }
+    override fun onResume() { super.onResume(); build(); refresh() }
+    override fun onDestroy() { super.onDestroy(); quit = true; bg.shutdownNow(); thumbs.shutdownNow() }
+    /** 새 폴더 제안·남은 예전 사진 수를 뒤에서 다시 셈 */
+    private fun refresh() {
+        if (!canRead()) return
+        try { bg.execute {
+            val i = try { Sort.ideas(this) } catch (e: Throwable) { emptyList() }
+            val u = try { Sort.unseen(this) } catch (e: Throwable) { -1 }
+            runOnUiThread { ideas = i; unseen = u; if (!isFinishing && busy == null) build() }
+        } } catch (e: Exception) {}
+    }
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) { super.onRequestPermissionsResult(code, perms, res); build() }
 
     private fun head(s: String) = ui.label(s, 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(top = 20) }
@@ -81,10 +93,12 @@ class SortActivity : Activity() {
         busy = what; build()
         bg.execute {
             val msg = try { job() } catch (e: Throwable) { "하지 못했습니다: ${e.message ?: e.javaClass.simpleName}" }
-            runOnUiThread { busy = null; if (!isFinishing) { if (msg != null) toast(msg); build() } }
+            runOnUiThread { busy = null; if (!isFinishing) { if (msg != null) toast(msg); build(); refresh() } }
         }
     }
     private fun learning(p: Sort.LearnProgress) { if (p.total > 0) runOnUiThread { busy = "폴더의 사진에서 배우는 중  ${p.done} / ${p.total}장"; (body.getChildAt(0) as? android.widget.TextView)?.text = busy } }
+
+    private fun looking(i: Int, n: Int) { if (i % 10 == 0) runOnUiThread { busy = "예전 사진을 살펴보는 중  $i / ${n}장"; (body.getChildAt(0) as? android.widget.TextView)?.text = busy } }
 
     private fun turn(on: Boolean) {
         if (on) {
@@ -120,6 +134,16 @@ class SortActivity : Activity() {
             }).toTypedArray()))
         }
 
+        // ----- 새 폴더 제안 -----
+        if (ideas.isNotEmpty()) {
+            body.addView(head("새 폴더 제안 — 어느 폴더와도 안 닮았지만 한데 묶이는 사진"))
+            body.addView(card(*ideas.take(10).map { g ->
+                val day = SimpleDateFormat("yyyy년 M월 d일", Locale.KOREA)
+                val span = day.format(Date(g.from)) + if (day.format(Date(g.from)) != day.format(Date(g.to))) " ~ " + SimpleDateFormat("M월 d일", Locale.KOREA).format(Date(g.to)) else ""
+                photoItem(g.entries.first().uri, "새 폴더?  ${g.entries.size}장", span + "  ·  " + g.why) { ideaDialog(g) }
+            }.toTypedArray()))
+        }
+
         // ----- 켜기 -----
         body.addView(head("켜기"))
         val kids = arrayListOf<View>(
@@ -131,6 +155,10 @@ class SortActivity : Activity() {
         )
         if (on) kids += item("지금 정리", (st.lastMsg.ifEmpty { "아직 돈 적 없음" }) + (if (st.lastRun > 0) "  (" + time(st.lastRun) + ")" else "") + " — 누르면 기다리지 않고 바로 한 번 봄") {
             work("새 사진을 보는 중…") { Sort.run(this, force = true, onLearn = ::learning).msg }
+        }
+        if (folders.isNotEmpty() && unseen != 0) kids += item("예전 사진에도 적용",
+            (if (unseen > 0) "카메라 폴더에 아직 보지 않은 사진 ${"%,d".format(unseen)}장" else "카메라 폴더에 쌓여 있는 예전 사진") + "을 살펴 폴더를 제안합니다. 옮기지는 않고 제안만 합니다 (한 번에 새것부터 2,000장, 화면을 닫으면 멈춤)") {
+            if (!canRead()) askRead() else work("예전 사진을 살펴보는 중…") { Sort.run(this, { quit }, force = true, onLearn = ::learning, old = true, onLook = ::looking).msg }
         }
         body.addView(card(*kids.toTypedArray()))
 
@@ -199,6 +227,21 @@ class SortActivity : Activity() {
                 AlertDialog.Builder(this).setTitle("어느 폴더로?").setItems(fs.map { Learn.leaf(it) }.toTypedArray()) { _, i -> go(fs[i]) }.show()
             }
             .setNegativeButton("그대로 두기") { _, _ -> Sort.dismiss(this, e); build() }.show()
+    }
+
+    /** 새 폴더 제안 하나: 이름을 정해 만들고 옮기기 · 제안 안 함 */
+    private fun ideaDialog(g: Sort.Idea) {
+        val e = ui.input("폴더 이름", SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(Date(g.from)) + " ")
+        AlertDialog.Builder(this).setTitle("새 폴더로 묶기 (${g.entries.size}장)")
+            .setMessage(g.entries.take(4).joinToString(", ") { it.name } + (if (g.entries.size > 4) " …" else "") + "\n\nDCIM 아래에 폴더를 만들어 옮기고, 앞으로 이 폴더도 배웁니다.")
+            .setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
+            .setPositiveButton("만들고 옮기기") { _, _ ->
+                val f = Learn.clean(e.text.toString())
+                if (f.isEmpty()) toast("폴더 이름을 적어 주세요") else if (!Sort.allowed()) askAllFiles()
+                else work("옮기는 중…") { val (ok, bad) = Sort.makeFolder(this, g, f); BackupSchedule.soon(this, 5_000); "$f 폴더로 옮김 ${ok}장" + if (bad > 0) " · 못 옮김 ${bad}장" else "" }
+            }
+            .setNeutralButton("제안 안 함") { _, _ -> Sort.dropIdea(this, g); ideas = ideas - g; build() }
+            .setNegativeButton("그만", null).show()
     }
 
     private fun newFolder() {

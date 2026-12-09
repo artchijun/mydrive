@@ -58,6 +58,41 @@ object Learn {
         return Guess(best.folder, best.total >= hi && best.total - second >= gap, s)
     }
 
+    /** 어느 폴더와도 안 닮아 남은 사진 한 장 */
+    class Loose(val id: Long, val vec: FloatArray, val lat: Double, val lon: Double, val taken: Long)
+    /** 새 폴더로 묶을 만한 사진들. why = 묶은 까닭 */
+    class NewGroup(val ids: List<Long>, val from: Long, val to: Long, val why: String)
+
+    /**
+     * 남은 사진에서 새 폴더감을 찾음 (min 장 이상 모일 때만):
+     *   ① 같은 자리: 찍은 때가 이어지고(앞 사진과 3시간 안) 곳이 멀어지지 않은(1km 안) 사진들 — 여행·행사·현장
+     *   ② ①에 못 든 사진 가운데 모습이 서로 많이 닮은 것들 — 같은 대상을 여러 날 찍은 것
+     */
+    fun groups(items: List<Loose>, min: Int = 6): List<NewGroup> {
+        val out = ArrayList<NewGroup>(); val rest = ArrayList<Loose>()
+        val sorted = items.sortedBy { it.taken }
+        var cur = ArrayList<Loose>()
+        fun close() {
+            if (cur.size >= min) out += NewGroup(cur.map { it.id }, cur.first().taken, cur.last().taken, if (cur.any { !it.lat.isNaN() }) "같은 때 · 같은 곳" else "같은 때") else rest += cur
+            cur = ArrayList()
+        }
+        for (x in sorted) {
+            val prev = cur.lastOrNull()
+            val gps = cur.lastOrNull { !it.lat.isNaN() }
+            if (prev != null && (x.taken - prev.taken > SOON_MS || (gps != null && !x.lat.isNaN() && meters(gps.lat, gps.lon, x.lat, x.lon) > 1000.0))) close()
+            cur += x
+        }
+        close()
+        // ② 닮은 것끼리: 첫 사진을 대표로 삼고, 대표와 많이 닮은 사진을 모음
+        val used = HashSet<Long>()
+        for (lead in rest) {
+            if (lead.id in used) continue
+            val g = rest.filter { it.id !in used && (it === lead || dot(lead.vec, it.vec) >= 0.65f) }
+            if (g.size >= min) { used += g.map { it.id }; out += NewGroup(g.map { it.id }, g.minOf { it.taken }, g.maxOf { it.taken }, "닮은 사진") }
+        }
+        return out.sortedByDescending { it.ids.size }
+    }
+
     /** 숫자 줄 ↔ 적어 두는 꼴 (작게: 한 숫자를 1바이트로) */
     fun pack(v: FloatArray) = ByteArray(v.size) { (v[it].coerceIn(-1f, 1f) * 127f).toInt().toByte() }
     fun unpack(b: ByteArray) = unit(FloatArray(b.size) { b[it] / 127f })
