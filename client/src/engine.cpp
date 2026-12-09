@@ -1194,19 +1194,44 @@ bool Engine::RunPass() {
         for (auto& [p, v] : movedTo_) { allowDel_.insert(p); if (!v.first.empty()) n++; }
         if (n) Event("→ 옮긴 것으로 처리", cfg_.name, std::to_string(n) + "개 — " + movedConn_ + " 작업으로 옮겨짐, 옛 자리는 휴지통으로");
     }
+    {   // 묶음별 [지우기]·[되살리기]: 그 폴더의 그 방향 항목만 (HeldDir 를 셀 때와 같은 기준으로 묶음)
+        std::vector<std::pair<std::string, bool>> gc, gr;
+        { std::lock_guard<std::mutex> g(cfMu_); gc.swap(grpConfirm_); gr.swap(grpRestore_); }
+        auto inGrp = [](const std::string& p, const std::string& rel) { return rel.empty() || p == rel || Under(p, rel) || Parent(p) == rel; };
+        int nc = 0, nr = 0;
+        for (auto& [rel, pc] : gc)
+            for (auto& it : items) {
+                if (it.a != (pc ? DelR : DelL) || !inGrp(it.p, rel)) continue;
+                if (pc) allowDelR_.insert(it.p); else allowDel_.insert(it.p);
+                nc++;
+            }
+        for (auto& [rel, pc] : gr)
+            for (auto& it : items) {
+                if (it.a != (pc ? DelR : DelL) || !inGrp(it.p, rel)) continue;
+                base_.erase(it.p); dirty_ = true; nr++;
+                if (it.a == DelR) { auto ri = remote_.find(it.p); it.a = (ri != remote_.end() && ri->second.d) ? MkL : Down; }
+                else { auto li = local_.find(it.p); it.a = (li != local_.end() && li->second.d) ? MkR : Up; }
+            }
+        if (nc) Event("✔ 지우기 확인", cfg_.name, std::to_string(nc) + "개 — 고른 묶음만 반대쪽에서도 지움");
+        if (nr) Event("↺ 되살림", cfg_.name, std::to_string(nr) + "개 — 고른 묶음만 사라진 쪽에 다시 만듦");
+    }
     {   // 지금 지울 목록에 없는 것은 잊음
-        std::set<std::string> dl; for (auto& it : items) if (it.a == DelL) dl.insert(it.p);
+        std::set<std::string> dl, dr; for (auto& it : items) { if (it.a == DelL) dl.insert(it.p); if (it.a == DelR) dr.insert(it.p); }
         for (auto a = allowDel_.begin(); a != allowDel_.end();) a = dl.count(*a) ? std::next(a) : allowDel_.erase(a);
+        for (auto a = allowDelR_.begin(); a != allowDelR_.end();) a = dr.count(*a) ? std::next(a) : allowDelR_.erase(a);
     }
     int nDelL = 0, nDelR = 0;
-    for (auto& it : items) { if (it.a == DelL && !allowDel_.count(it.p)) nDelL++; if (it.a == DelR) nDelR++; }
+    for (auto& it : items) { if (it.a == DelL && !allowDel_.count(it.p)) nDelL++; if (it.a == DelR && !allowDelR_.count(it.p)) nDelR++; }
+    // 한 번 보류된 방향은 남은 것을 모두 정할 때까지 보류 (일부만 되살려 한도 아래가 되어도 나머지를 묻지 않고 지우지 않게)
+    if (nDelL > cfg_.massDeleteLimit) stickyL_ = true; else if (nDelL == 0) stickyL_ = false;
+    if (nDelR > cfg_.massDeleteLimit) stickyR_ = true; else if (nDelR == 0) stickyR_ = false;
     // [되살리기]: 한도를 넘은 쪽의 삭제를 하지 않고, 마지막 상태 기록을 잊어 '한쪽에만 있음'으로 다시 맞춤
     //   NAS 삭제 보류(PC에서 사라짐) → PC에 다시 만듦(필요할 때 받기면 자리표시) / PC 삭제 보류(NAS에서 사라짐) → NAS에 다시 올림
     if (restoreDelete_.exchange(false)) {
-        bool rr = nDelR > cfg_.massDeleteLimit, rl = nDelL > cfg_.massDeleteLimit;
+        bool rr = nDelR > cfg_.massDeleteLimit || (stickyR_ && nDelR > 0), rl = nDelL > cfg_.massDeleteLimit || (stickyL_ && nDelL > 0);
         int n = 0;
         for (auto& it : items) {
-            if (!((it.a == DelR && rr) || (it.a == DelL && rl))) continue;
+            if (!((it.a == DelR && rr && !allowDelR_.count(it.p)) || (it.a == DelL && rl && !allowDel_.count(it.p)))) continue;
             base_.erase(it.p); dirty_ = true; n++;
             if (it.a == DelR) { auto ri = remote_.find(it.p); it.a = (ri != remote_.end() && ri->second.d) ? MkL : Down; nDelR--; }
             else { auto li = local_.find(it.p); it.a = (li != local_.end() && li->second.d) ? MkR : Up; nDelL--; }
@@ -1214,8 +1239,12 @@ bool Engine::RunPass() {
         if (n) Event("↺ 되살림", cfg_.name, std::to_string(n) + "개 — 지우지 않고 사라진 쪽에 다시 만듦");
     }
     prof_[2] = GetTickCount64() - T0;
-    bool holdL = nDelL > cfg_.massDeleteLimit && !confirmDelete_;
-    bool holdR = nDelR > cfg_.massDeleteLimit && !confirmDelete_;
+    if (nDelL == 0) stickyL_ = false;
+    if (nDelR == 0) stickyR_ = false;
+    bool holdL = (nDelL > cfg_.massDeleteLimit || (stickyL_ && nDelL > 0)) && !confirmDelete_;
+    bool holdR = (nDelR > cfg_.massDeleteLimit || (stickyR_ && nDelR > 0)) && !confirmDelete_;
+    // 보류 중인 항목 (묶음별 [지우기]로 푼 것은 뺌)
+    auto heldItem = [&](const Item& it) { return (it.a == DelR && holdR && !allowDelR_.count(it.p)) || (it.a == DelL && holdL && !allowDel_.count(it.p)); };
     stats.heldDeletes = (holdL ? nDelL : 0) + (holdR ? nDelR : 0);
     // DSM 에서 다른 공유 폴더로 옮긴 경우: NAS 에서 사라진 파일과 이름·크기·수정 시각이 같은 파일이 다른 연결의 NAS 에 있으면 '옮겨진 것'
     bool movedChanged = false;
@@ -1260,11 +1289,11 @@ bool Engine::RunPass() {
         // 어느 폴더에서 사라졌나: 같이 사라진 가장 위 폴더(없으면 파일이 있던 폴더)로 묶어 셈
         {
             std::set<std::string> hs;
-            for (auto& it : items) if ((it.a == DelR && holdR) || (it.a == DelL && holdL)) hs.insert(it.p);
+            for (auto& it : items) if (heldItem(it)) hs.insert(it.p);
             std::map<std::pair<std::string, bool>, int> grp;
             for (auto& it : items) {
                 bool r = it.a == DelR;
-                if (!((r && holdR) || (it.a == DelL && holdL))) continue;
+                if (!heldItem(it)) continue;
                 std::string rep;
                 for (std::string q = Parent(it.p); !q.empty(); q = Parent(q)) if (hs.count(q)) rep = q;
                 if (rep.empty()) { auto bi = base_.find(it.p); rep = (bi != base_.end() && bi->second.d) ? it.p : Parent(it.p); }
@@ -1283,7 +1312,7 @@ bool Engine::RunPass() {
                 }
                 return c;
             };
-            for (int guard = 0; grp.size() > 3 && guard < 5000; guard++) {
+            for (int guard = 0; grp.size() > 5 && guard < 5000; guard++) {
                 std::string best; bool bestSide = false; int bestDepth = -1;
                 std::pair<std::string, bool> prev; bool havePrev = false;
                 for (auto& [k, n] : grp) {
@@ -1315,9 +1344,52 @@ bool Engine::RunPass() {
                 std::wstring root = Abs(cfg_.localRoot, "");
                 if (root.rfind(L"\\\\?\\", 0) == 0) root.erase(0, 4);
                 while (!root.empty() && root.back() == L'\\') root.pop_back();
+                // NAS에서 사라진 것: 서버에 까닭을 물음 (다른 기기가 Mydrive 로 지움·옮김 / NAS 안 다른 자리 / #recycle). 새로 보류된 것만
+                if (holdL) {
+                    std::set<std::string> want;
+                    for (auto& it : items) if (it.a == DelL && heldItem(it)) want.insert(it.p);
+                    for (auto w = why_.begin(); w != why_.end();) w = want.count(w->first) ? std::next(w) : why_.erase(w);
+                    json req = json::array();
+                    for (auto& p : want) {
+                        if (why_.count(p)) continue;
+                        auto bi = base_.find(p);
+                        req.push_back({{"p", p}, {"i", bi != base_.end() ? bi->second.ri : 0}});
+                        if (req.size() >= 20000) break;
+                    }
+                    if (!req.empty()) {
+                        std::string body = req.dump();
+                        Resp wr = http_.Req(L"POST", "/v1/whydel", {{"root", cfg_.name}}, &body, 120);
+                        json ja = wr.ok() ? json::parse(wr.body, nullptr, false) : json();
+                        if (ja.is_array()) {
+                            for (auto& a : ja) {
+                                Why w; std::string k = a.value("why", std::string());
+                                w.k = k == "pc" ? 'p' : k == "moved" ? 'm' : k == "recycle" ? 'r' : 'u';
+                                w.pc = a.value("pc", std::string()); w.act = a.value("act", std::string()); w.to = a.value("to", std::string());
+                                w.t = a.value("t", (int64_t)0) / 1000000;   // ns → ms
+                                why_[a.value("p", std::string())] = w;
+                            }
+                        } else LOG("[%s] 삭제 까닭을 서버에 묻지 못함 (%d) — 서버가 0.6.23 보다 예전 판일 수 있음", cfg_.name.c_str(), wr.status);
+                    }
+                }
+                // PC에서 사라진 것: 파일 번호(lid)로 지금 자리를 찾음 — 휴지통($Recycle.Bin) 안이면 직접 지운 것, 동기화 폴더 밖이면 옮긴 것
+                HANDLE volH = INVALID_HANDLE_VALUE; int lidLook = 0;
+                if (holdR) volH = CreateFileW(root.c_str(), 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+                std::wstring rootLow = root; CharLowerBuffW(rootLow.data(), (DWORD)rootLow.size());
+                auto pathById = [&](uint64_t lid) -> std::wstring {
+                    if (volH == INVALID_HANDLE_VALUE || !lid || lidLook >= 5000) return L"";
+                    lidLook++;
+                    FILE_ID_DESCRIPTOR fid{}; fid.dwSize = sizeof fid; fid.Type = FileIdType; fid.FileId.QuadPart = (LONGLONG)lid;
+                    HANDLE fh = OpenFileById(volH, &fid, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT);
+                    if (fh == INVALID_HANDLE_VALUE) return L"";
+                    wchar_t buf[1024]; DWORD n = GetFinalPathNameByHandleW(fh, buf, 1024, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+                    CloseHandle(fh);
+                    if (!n || n >= 1024) return L"";
+                    std::wstring s(buf, n); if (s.rfind(L"\\\\?\\", 0) == 0) s.erase(0, 4);
+                    return s;
+                };
                 for (auto& it : items) {
                     bool r = it.a == DelR;
-                    if (!((r && holdR) || (it.a == DelL && holdL && !allowDel_.count(it.p)))) continue;
+                    if (!heldItem(it)) continue;
                     HeldDir* h = nullptr;
                     for (auto& x : v) if (x.lostOnPC == r && (x.rel.empty() || it.p == x.rel || Under(it.p, x.rel) || Parent(it.p) == x.rel)) { h = &x; break; }
                     if (!h) continue;
@@ -1326,31 +1398,55 @@ bool Engine::RunPass() {
                     h->files++; h->bytes += bi->second.rs ? bi->second.rs : bi->second.ls;
                     if (h->samples.size() < 3) h->samples.push_back(Leaf(it.p));
                     if (r) {
+                        bool hit = false;
                         // 휴지통: 그 파일 또는 위 폴더째 지운 것
                         std::wstring ap = root + L"\\" + W(it.p); for (auto& ch : ap) if (ch == L'/') ch = L'\\';
                         CharLowerBuffW(ap.data(), (DWORD)ap.size());
                         for (std::wstring q = ap; q.size() > root.size();) {
                             auto f = binSet.find(q);
                             if (f == binSet.end()) { size_t dot = q.rfind(L'.'), sl = q.rfind(L'\\'); if (dot != std::wstring::npos && dot > sl) f = binSet.find(q.substr(0, dot)); }   // 확장자 숨김 설정
-                            if (f != binSet.end()) { h->inBin++; h->binAtMs = std::max(h->binAtMs, f->second); break; }
+                            if (f != binSet.end()) { h->inBin++; h->binAtMs = std::max(h->binAtMs, f->second); hit = true; break; }
                             size_t sl = q.rfind(L'\\'); if (sl == std::wstring::npos) break; q.resize(sl);
                         }
                         // 다른 동기화 작업(NAS 쪽)에 같은 이름·크기·수정 시각 파일이 있으면 그리로 옮긴 것
-                        std::string key = MoveKey(Leaf(it.p), bi->second.rs, bi->second.rm), rel;
-                        std::lock_guard<std::mutex> g(g_engMu);
-                        for (Engine* e : g_engs) if (e != this && e->LookupKey(key, &rel)) {
-                            h->moved++; if (h->movedTo.empty()) h->movedTo = e->cfg().name + "/" + Parent(rel);
-                            break;
+                        if (!hit) {
+                            std::string key = MoveKey(Leaf(it.p), bi->second.rs, bi->second.rm), rel;
+                            std::lock_guard<std::mutex> g(g_engMu);
+                            for (Engine* e : g_engs) if (e != this && e->LookupKey(key, &rel)) {
+                                h->moved++; if (h->movedTo.empty()) h->movedTo = e->cfg().name + "/" + Parent(rel);
+                                hit = true; break;
+                            }
+                        }
+                        // 파일 번호로 지금 자리 찾기: 휴지통 안이면 직접 지움, 동기화 폴더 밖이면 그리로 옮김
+                        if (!hit) {
+                            std::wstring now = pathById(bi->second.lid);
+                            if (!now.empty()) {
+                                std::wstring low = now; CharLowerBuffW(low.data(), (DWORD)low.size());
+                                if (low.find(L"\\$recycle.bin\\") != std::wstring::npos) h->inBin++;
+                                else if (low.rfind(rootLow + L"\\", 0) != 0) {
+                                    h->movedOut++;
+                                    if (h->movedOutTo.empty()) { size_t sl = now.rfind(L'\\'); h->movedOutTo = U(sl == std::wstring::npos ? now : now.substr(0, sl)); }
+                                }
+                            }
                         }
                     } else {
                         auto m = mv.find(it.p);
                         if (m != mv.end() && !m->second.first.empty()) { h->moved++; if (h->movedTo.empty()) h->movedTo = m->second.first + "/" + Parent(m->second.second); }
+                        else if (auto w = why_.find(it.p); w != why_.end()) {
+                            const Why& y = w->second;
+                            if (y.k == 'p') {   // Mydrive 를 쓰는 다른 기기가 지우거나 옮김 (가장 최근 것)
+                                h->byPc++;
+                                if (y.t >= h->pcAtMs) { h->pcAtMs = y.t; h->pcName = y.pc; h->pcAct = y.act + (y.to.empty() ? "" : " → " + Parent(y.to)); }
+                            } else if (y.k == 'm') { h->movedOut++; if (h->movedOutTo.empty()) h->movedOutTo = Parent(y.to); }
+                            else if (y.k == 'r') { h->nasBin++; h->nasBinAtMs = std::max(h->nasBinAtMs, y.t); }
+                        }
                     }
                 }
+                if (volH != INVALID_HANDLE_VALUE) CloseHandle(volH);
             }
             std::lock_guard<std::mutex> g(cfMu_);
             heldGroups_ = (int)v.size();
-            if (v.size() > 3) v.resize(3);
+            if (v.size() > 5) v.resize(5);
             heldDirs_ = v;
             if (!heldSince_) heldSince_ = EpochMsNow();
         }
@@ -1366,7 +1462,7 @@ bool Engine::RunPass() {
                 std::map<std::string, std::pair<std::string, std::string>> mv;
                 { std::lock_guard<std::mutex> g(cfMu_); if (!r) mv = movedTo_; }
                 for (auto& it : items) {
-                    if (it.a != (r ? DelR : DelL) || (!r && allowDel_.count(it.p))) continue;
+                    if (it.a != (r ? DelR : DelL) || !heldItem(it)) continue;
                     auto bi = base_.find(it.p); bool d = bi != base_.end() && bi->second.d;
                     std::string ap = U(Abs(cfg_.localRoot, it.p));
                     if (ap.rfind("\\\\?\\", 0) == 0) ap.erase(0, 4);
@@ -1617,7 +1713,7 @@ bool Engine::RunPass() {
         bool okL = !holdL || allowDel_.count(p);   // 보류 중이어도 [옮긴 것으로 처리]한 것은 지움
         if (it.a == DelL && okL && !local_[p].d && Busy(p, true)) { stats.pending--; continue; }
         if (it.a == DelL && okL) { if (DeleteLocal(p)) { gone.insert(p); any = true; } }
-        if (it.a == DelR && !holdR) { auto bi = base_.find(p); if (bi != base_.end() && DeleteRemote(p, bi->second)) { gone.insert(p); any = true; } }
+        if (it.a == DelR && (!holdR || allowDelR_.count(p))) { auto bi = base_.find(p); if (bi != base_.end() && DeleteRemote(p, bi->second)) { gone.insert(p); any = true; } }
         stats.pending--;
     }
     prof_[3] = GetTickCount64() - T0;

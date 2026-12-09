@@ -345,7 +345,7 @@ static Overall GetOverall() {
         }
     }
     std::sort(o.heldDirs.begin(), o.heldDirs.end(), [](const auto& a, const auto& b) { return a.second.n > b.second.n; });
-    if (o.heldDirs.size() > 3) o.heldDirs.resize(3);
+    if (o.heldDirs.size() > 5) o.heldDirs.resize(5);
     o.xfers = (int64_t)o.xf.size();
     uint64_t now = GetTickCount64();
     if (anyOffline) { if (!g_offlineSince) g_offlineSince = now; } else g_offlineSince = 0;
@@ -465,6 +465,8 @@ enum Hit {
     H_NONE = 0, H_SET = 1, H_HELP, H_PIN, H_CLOSE, H_TAB0, H_TAB1, H_TAB2, H_TAB3, H_SYNCNOW, H_P30, H_P60, H_P180, H_RESUME,
     H_NOWOPEN, H_NOWCOPY, H_CONFIRMDEL, H_SUMREF, H_LOGOPEN, H_LEGEND, H_RESTOREDEL, H_RESCAN, H_HELDLIST,
     H_HELDDIR = 90,        // + 0..2 (대량 삭제가 일어난 폴더)
+    H_HELDDEL = 7700,      // + 0..4 (이 묶음만 [지우기])
+    H_HELDRES = 7750,      // + 0..4 (이 묶음만 [되살리기])
     H_CONNPAUSE = 7800,    // + 연결 번호 (이 작업만 멈춤/다시 시작)
     H_HELDMOVED = 7900,    // [옮긴 것으로 처리]
     H_CONNSYNC = 8000,     // + 연결 번호 (이 작업만 지금 동기화)
@@ -671,6 +673,7 @@ static void DrawStuck(Rect r) {
     }
 }
 static std::vector<std::wstring> g_heldDirAbs;   // [H_HELDDIR + k] 누르면 탐색기에서 보여 줄 폴더
+static std::vector<std::tuple<int, std::string, bool>> g_heldKey;   // [H_HELDDEL/H_HELDRES + k] → (연결 번호, 묶음 폴더, PC에서 사라짐)
 // 때 보이기: "11:40 (12분 전)" — 오늘이 아니면 "11/20 11:40 (3일 전)"
 static std::wstring WhenAgo(int64_t ms) {
     if (ms <= 0) return L"";
@@ -684,37 +687,55 @@ static std::wstring WhenAgo(int64_t ms) {
     return (today ? Fmt(L"%02d:%02d", st.wHour, st.wMinute) : Fmt(L"%d/%d %02d:%02d", st.wMonth, st.wDay, st.wHour, st.wMinute)) + L" (" + ago + L")";
 }
 // 묶음별 판단: 휴지통에 있으면 직접 지운 것, 다른 동기화 작업에 같은 파일이 있으면 옮긴 것, 둘 다 아니면 알 수 없음
+// 원인: 지움(휴지통·#recycle·다른 기기가 지움) / 옮김(다른 작업·동기화 밖) / 모름. 모두 원인이 밝혀지면 초록, 일부만이면 노랑, 하나도 모르면 주황
 static std::wstring HeldVerdict(const Engine::HeldDir& d, Color* c) {
     *c = col::Sub();
     if (d.files <= 0) return d.lostOnPC ? L"빈 폴더만 사라짐" : L"NAS에서 빈 폴더만 사라짐";
+    std::vector<std::wstring> parts;
+    auto cnt = [&](int n) { return n >= d.files ? std::wstring(L"모두") : Fmt(L"%d개", n); };
+    int known = 0;
+    if (d.inBin > 0) { known += d.inBin; parts.push_back(L"지움 " + cnt(d.inBin) + L" — Windows 휴지통에 있음" + (d.binAtMs ? L" · " + WhenAgo(d.binAtMs) : L"")); }
+    if (d.byPc > 0) {
+        known += d.byPc;
+        bool del = d.pcAct.rfind("지움", 0) == 0;
+        parts.push_back(std::wstring(del ? L"지움 " : L"옮김 ") + cnt(d.byPc) + L" — '" + W(d.pcName) + L"'에서 " + W(d.pcAct) + (d.pcAtMs ? L" · " + WhenAgo(d.pcAtMs) : L""));
+    }
+    if (d.nasBin > 0) { known += d.nasBin; parts.push_back(L"지움 " + cnt(d.nasBin) + L" — NAS #recycle 에 있음 (DSM·파일 탐색기로 직접 지움)" + (d.nasBinAtMs ? L" · " + WhenAgo(d.nasBinAtMs) : L"")); }
+    if (d.moved > 0) { known += d.moved; parts.push_back(L"옮김 " + cnt(d.moved) + L" → '" + W(d.movedTo) + L"'"); }
+    if (d.movedOut > 0) { known += d.movedOut; parts.push_back(L"옮김 " + cnt(d.movedOut) + L" → 동기화 밖 " + W(d.movedOutTo)); }
+    int unknown = std::max(0, d.files - known);
+    if (unknown > 0)
+        parts.push_back(L"원인 모름 " + cnt(unknown) + (d.lostOnPC ? L" — 휴지통·다른 자리에 없음 (Shift+Delete 또는 다른 드라이브로 옮김)"
+                                                                   : L" — 기록·#recycle·다른 자리에 없음"));
+    *c = unknown == 0 ? Hex(0xFF9FE3B0) : unknown < d.files ? Hex(0xFFFFD18A) : Hex(0xFFFFB86B);
     std::wstring s;
-    if (d.lostOnPC && d.inBin > 0) {
-        *c = Hex(0xFF9FE3B0);
-        s = (d.inBin >= d.files ? std::wstring(L"모두 Windows 휴지통에 있음") : Fmt(L"%d개는 Windows 휴지통에 있음", d.inBin)) + L" → 직접 지운 것 · 지운 때 " + WhenAgo(d.binAtMs);
-    }
-    if (d.moved > 0) {
-        if (s.empty()) *c = Hex(0xFF9FE3B0);
-        s += (s.empty() ? L"" : L" · ") + (d.moved >= d.files ? std::wstring(L"모두") : Fmt(L"%d개는", d.moved)) + L" '" + W(d.movedTo) + L"'로 옮겨진 것으로 보임";
-    }
-    if (s.empty()) {
-        *c = Hex(0xFFFFB86B);
-        s = d.lostOnPC ? L"휴지통에도 다른 동기화 폴더에도 없음 — Shift+Delete, 다른 프로그램, 또는 동기화 밖으로 옮김"
-                       : L"NAS에서 지워짐 (DSM·다른 PC·휴대폰) — DSM의 #recycle 에 있는지 확인해 보세요";
-    }
+    for (auto& p : parts) s += (s.empty() ? L"" : L"\n") + p;
     return s;
 }
-static float HeldHeight(const Overall& o) { return 110.f + 58.f * (float)o.heldDirs.size() + (o.heldMoved > 0 ? 26.f : 0.f) + (o.heldSince ? 0.f : 0.f); }
+static int HeldLines(const Engine::HeldDir& d) {
+    if (d.files <= 0) return 1;
+    int n = (d.inBin > 0) + (d.byPc > 0) + (d.nasBin > 0) + (d.moved > 0) + (d.movedOut > 0);
+    int known = d.inBin + d.byPc + d.nasBin + d.moved + d.movedOut;
+    return std::max(1, n + (known < d.files ? 1 : 0));
+}
+static float HeldRowH(const Engine::HeldDir& d) { return 64.f + 16.f * (float)(HeldLines(d) - 1); }
+static float HeldHeight(const Overall& o) {
+    float h = 110.f;
+    for (auto& [ci, d] : o.heldDirs) h += HeldRowH(d);
+    return h + (o.heldMoved > 0 ? 26.f : 0.f);
+}
 static void DrawHeld(Rect r, const Overall& o) {
     int64_t held = o.held;
     g_cv.Fill(r, Hex(0x22F5B544), 12); g_cv.Stroke(r, Hex(0x70F5B544), 12);
     Rect in = r.inset(14, 12);
     // 사라진 폴더 (많은 순 상위 3곳): 누르면 탐색기에서 그 자리를 보여 줌
-    g_heldDirAbs.clear();
+    g_heldDirAbs.clear(); g_heldKey.clear();
     float ry = in.t + 56;
     for (size_t k = 0; k < o.heldDirs.size(); k++) {
         auto& [ci, d] = o.heldDirs[k];
         std::wstring abs = LocalPathOf(ConnName(ci), W(d.rel));
         g_heldDirAbs.push_back(abs);
+        g_heldKey.push_back({ci, d.rel, d.lostOnPC});
         std::wstring right = Fmt(L"%d개 · ", d.n) + (d.lostOnPC ? L"PC에서 사라짐" : L"NAS에서 사라짐");
         Rect row{in.l + 20, ry, in.r, ry + 22};
         if (g_cv.hover == H_HELDDIR + (int)k) g_cv.Fill(row, Hex(0x18FFFFFF), 6);
@@ -729,18 +750,32 @@ static void DrawHeld(Rect r, const Overall& o) {
         }
         g_cv.Text(shown, {row.l + 24, row.t, row.r - rw - 8, row.b}, col::Text(), {11.5f});
         g_cv.Text(right, {row.r - rw, row.t, row.r - 6, row.b}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
-        // 둘째 줄: 크기와 판단 근거 (휴지통·옮겨짐·알 수 없음), 셋째 줄: 파일 이름 보기
+        // 다음 줄들: 원인 (지움·옮김·원인 모름 — 한 줄에 하나), 마지막 줄: 크기·파일 이름 보기와 이 묶음만 [되살리기] [지우기]
         Color vc; std::wstring verdict = HeldVerdict(d, &vc);
-        std::wstring l2 = (d.files > 0 ? Fmt(L"파일 %d개 · ", d.files) + SizeText(d.bytes) + L" · " : L"") + verdict;
-        g_cv.Text(l2, {row.l + 24, ry + 21, in.r - 6, ry + 38}, vc, {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, false, true});
-        std::wstring ex;
-        for (auto& s : d.samples) ex += (ex.empty() ? L"예: " : L", ") + W(s);
-        if (!ex.empty()) g_cv.Text(ex + (d.files > (int)d.samples.size() ? L" …" : L""), {row.l + 24, ry + 38, in.r - 6, ry + 54}, col::Muted(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, false, true});
-        Rect hit{row.l, row.t, row.r, ry + 56};
-        g_cv.AddHit(hit, H_HELDDIR + (int)k, abs + L"\n" + l2 + (ex.empty() ? L"" : L"\n" + ex) + L"\n누르면 탐색기에서 이 자리를 보여 줍니다", false);
-        ry += 58;
+        float ly = ry + 21;
+        for (size_t a = 0, b; a <= verdict.size(); a = b + 1) {
+            b = verdict.find(L'\n', a); if (b == std::wstring::npos) b = verdict.size();
+            g_cv.Text(verdict.substr(a, b - a), {row.l + 24, ly, in.r - 6, ly + 16}, vc, {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, false, true});
+            ly += 16;
+        }
+        std::wstring ex = d.files > 0 ? Fmt(L"파일 %d개 · ", d.files) + SizeText(d.bytes) : L"";
+        for (size_t s = 0; s < d.samples.size(); s++) ex += (s == 0 ? L" · 예: " : L", ") + W(d.samples[s]);
+        if (d.files > (int)d.samples.size() && !d.samples.empty()) ex += L" …";
+        float bw1 = BtnW(L"되살리기", 0xE777, 11, 8), bw2 = BtnW(L"지우기", 0xE74D, 11, 8);
+        float by = ly + 1;
+        Rect rRes{in.r - bw1 - bw2 - 6, by, in.r - bw2 - 6, by + 22}, rDel{in.r - bw2, by, in.r, by + 22};
+        if (!ex.empty()) g_cv.Text(ex, {row.l + 24, by + 3, rRes.l - 8, by + 19}, col::Muted(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, false, true});
+        Rect hit{row.l, row.t, rRes.l - 4, ry + HeldRowH(d) - 2};
+        g_cv.AddHit(hit, H_HELDDIR + (int)k, abs + L"\n" + verdict + (ex.empty() ? L"" : L"\n" + ex) + L"\n누르면 탐색기에서 이 자리를 보여 줍니다", false);
+        Btn(H_HELDRES + (int)k, rRes, L"되살리기", 0xE777,
+            d.lostOnPC ? L"이 묶음만 지우지 않고 PC에 다시 만듭니다 (NAS 기준). 다른 묶음은 그대로 기다립니다."
+                       : L"이 묶음만 지우지 않고 PC 파일을 NAS에 다시 올립니다. 다른 묶음은 그대로 기다립니다.", 0, 11);
+        Btn(H_HELDDEL + (int)k, rDel, L"지우기", 0xE74D,
+            d.lostOnPC ? L"이 묶음만 NAS에서도 지웁니다 (#recycle 로 가서 되살릴 수 있음). 다른 묶음은 그대로 기다립니다."
+                       : L"이 묶음만 이 PC에서도 지웁니다 (휴지통으로 가서 되살릴 수 있음). 다른 묶음은 그대로 기다립니다.", 0, 11);
+        ry += HeldRowH(d);
     }
-    float off = 58.f * (float)o.heldDirs.size();
+    float off = ry - (in.t + 56);
     if (o.heldMoved > 0) {   // DSM 에서 다른 공유 폴더로 옮긴 것으로 보임
         Rect mr{in.l + 20, in.t + 56 + off, in.r, in.t + 78 + off};
         g_cv.Icon(0xE8DE, {mr.l + 4, mr.t + 2, mr.l + 20, mr.b - 2}, col::Green(), 12);
@@ -751,9 +786,9 @@ static void DrawHeld(Rect r, const Overall& o) {
     }
     g_cv.Icon(0xE769, {in.l, in.t, in.l + 16, in.t + 20}, col::Orange(), 14);
     g_cv.Text(Fmt(L"한 번에 %lld개가 지워져서 삭제를 멈췄습니다", held), {in.l + 24, in.t, in.r, in.t + 20}, Hex(0xFFFFD18A), {13, DWRITE_FONT_WEIGHT_SEMI_BOLD});
-    g_cv.Text(std::wstring(L"직접 지운 적이 없으면 [되살리기], 일부러 지웠으면 [지우기] (누르면 바로 진행). 다른 동기화는 계속합니다.") + (o.heldSince ? L" 처음 알아챈 때 " + WhenAgo(o.heldSince) : L""),
+    g_cv.Text(std::wstring(L"묶음마다 원인을 보고 [되살리기]·[지우기]를 고르세요 (누르면 바로 진행). 아래 버튼은 모두 한꺼번에. 다른 동기화는 계속합니다.") + (o.heldSince ? L" 처음 알아챈 때 " + WhenAgo(o.heldSince) : L""),
               {in.l + 24, in.t + 22, in.r, in.t + 54}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, true, true});
-    float w1 = BtnW(L"되살리기", 0xE777), w2 = BtnW(L"지우기", 0xE74D), w3 = BtnW(L"목록 보기", 0xE8FD);
+    float w1 = BtnW(L"모두 되살리기", 0xE777), w2 = BtnW(L"모두 지우기", 0xE74D), w3 = BtnW(L"목록 보기", 0xE8FD);
     float x0 = in.l + 24;
     if (o.heldMoved > 0) {
         float w0 = BtnW(L"옮긴 것으로 처리", 0xE8DE);
@@ -763,9 +798,9 @@ static void DrawHeld(Rect r, const Overall& o) {
     }
     Btn(H_HELDLIST, {in.l + 40 + w1 + w2, in.t + 58 + off, in.l + 40 + w1 + w2 + w3, in.t + 86 + off}, L"목록 보기", 0xE8FD,
         L"지워지려는 파일·폴더 목록을 메모장으로 엽니다. 어느 쪽에서 사라졌는지도 적혀 있습니다.");
-    Btn(H_RESTOREDEL, {in.l + 24, in.t + 58 + off, in.l + 24 + w1, in.t + 86 + off}, L"되살리기", 0xE777,
+    Btn(H_RESTOREDEL, {in.l + 24, in.t + 58 + off, in.l + 24 + w1, in.t + 86 + off}, L"모두 되살리기", 0xE777,
         L"아무것도 지우지 않고, 사라진 쪽에 다시 만듭니다.\nPC에서 사라졌으면 NAS 기준으로 PC에 다시 만들고(필요할 때 받기면 온라인 전용으로), NAS에서 사라졌으면 PC 파일을 다시 올립니다.");
-    Btn(H_CONFIRMDEL, {in.l + 32 + w1, in.t + 58 + off, in.l + 32 + w1 + w2, in.t + 86 + off}, L"지우기", 0xE74D,
+    Btn(H_CONFIRMDEL, {in.l + 32 + w1, in.t + 58 + off, in.l + 32 + w1 + w2, in.t + 86 + off}, L"모두 지우기", 0xE74D,
         L"반대쪽에서도 지웁니다. PC 에서는 휴지통, NAS 에서는 #recycle 로 가므로 나중에 되살릴 수 있습니다.");
 }
 
@@ -942,9 +977,13 @@ static void DrawNowTab(Rect r, const Overall& o) {
     DrawStats({r.l, y, r.r, y + 56}); y += 64;
     float bh = BarHeight();
     DrawBar({r.l, y, r.r, y + bh}, o); y += bh + 10;
-    float nh = NowHeight(o);
-    DrawNow({r.l, y, r.r, y + nh}, o); y += nh + 10;
-    if (o.held > 0) { float hh = HeldHeight(o); DrawHeld({r.l, y, r.r, y + hh}, o); y += hh + 10; }
+    // 삭제 확인이 필요할 때는 '지금' 칸을 빼고 그 자리를 묶음 목록에 씀 (창 높이는 그대로라 넘치면 아래 버튼이 잘림)
+    if (o.held == 0) { float nh = NowHeight(o); DrawNow({r.l, y, r.r, y + nh}, o); y += nh + 10; }
+    if (o.held > 0) {
+        Overall oh = o;   // 창에 들어가는 만큼만 묶음을 보여 줌 (나머지는 [목록 보기])
+        while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 70) oh.heldDirs.pop_back();
+        float hh = HeldHeight(oh); DrawHeld({r.l, y, r.r, y + hh}, oh); y += hh + 10;
+    }
     RefreshStuckView(o, false);
     if (!g_stuckView.empty()) { float sh = StuckHeight(); DrawStuck({r.l, y, r.r, y + sh}); y += sh + 10; }
     g_cv.Text(L"최근 작업", {r.l + 2, y, r.r, y + 20}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
@@ -1579,7 +1618,17 @@ static void OnClick(int id) {
         int k = id - H_CONNPAUSE;
         if (g_engines[k]->Paused()) PauseConn(k, 0); else ConnMenu(k, false);
     }
-    else if (id >= H_HELDDIR && id < H_HELDDIR + 3 && id - H_HELDDIR < (int)g_heldDirAbs.size()) RevealInExplorer(g_heldDirAbs[id - H_HELDDIR]);
+    else if (id >= H_HELDDIR && id < H_HELDDIR + 5 && id - H_HELDDIR < (int)g_heldDirAbs.size()) RevealInExplorer(g_heldDirAbs[id - H_HELDDIR]);
+    else if ((id >= H_HELDDEL && id < H_HELDDEL + 5) || (id >= H_HELDRES && id < H_HELDRES + 5)) {
+        bool del = id < H_HELDRES; int k = id - (del ? H_HELDDEL : H_HELDRES);
+        if (k < (int)g_heldKey.size()) {
+            auto& [ci, rel, onPC] = g_heldKey[k];
+            if (ci < (int)g_engines.size()) {
+                if (del) g_engines[ci]->ConfirmDir(rel, onPC); else g_engines[ci]->RestoreDir(rel, onPC);
+                AddAlert(A_CONFIRM, (del ? L"이 묶음만 지우기: " : L"이 묶음만 되살리기: ") + (k < (int)g_heldDirAbs.size() ? g_heldDirAbs[k] : W(rel)));
+            }
+        }
+    }
     else if (id >= H_CONN && id < H_CONN + 100 && id - H_CONN < (int)g_engines.size()) ShellExecuteW(g_pop, L"open", g_engines[id - H_CONN]->cfg().localRoot.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
     else if (id >= H_STUCKCOPY && id < H_STUCKCOPY + 100 && id - H_STUCKCOPY < (int)g_stuckView.size()) CopyText(g_stuckView[id - H_STUCKCOPY].abs);
     else if (id >= H_STUCKOPEN && id < H_STUCKOPEN + 100 && id - H_STUCKOPEN < (int)g_stuckView.size()) RevealInExplorer(g_stuckView[id - H_STUCKOPEN].abs);

@@ -47,7 +47,7 @@ import (
 var roots = map[string]*Root{}
 var token string
 
-const version = "0.6.22"
+const version = "0.6.23"
 
 // 실행 파일 안에 이 글자가 그대로 들어감 — 새 판 받기(selfupdate.go)가 판 번호를 읽는 데 씀
 const versionTag = "mydrived " + version
@@ -125,6 +125,7 @@ func main() {
 	mux.HandleFunc("/v1/version", auth(hVersion))
 	mux.HandleFunc("/v1/restore", auth(logged(hRestore)))
 	mux.HandleFunc("/v1/deleted", auth(hDeleted))
+	mux.HandleFunc("/v1/whydel", auth(hWhyDel)) // 대량 삭제 보류: NAS에서 사라진 까닭 (why.go)
 	mux.HandleFunc("/v1/update/latest", auth(hUpdateLatest)) // PC 앱 새 판 (update.go, 내려주기만)
 	mux.HandleFunc("/v1/update/file", auth(hUpdateFile))
 	mux.HandleFunc("/v1/admin/info", adminAuth(hAdminInfo))

@@ -147,8 +147,14 @@ public:
         int files = 0; int64_t bytes = 0;
         int inBin = 0; int64_t binAtMs = 0;           // Windows 휴지통에서 찾은 수, 가장 최근에 지운 때
         int moved = 0; std::string movedTo;           // 옮겨진 것으로 보이는 수, "작업/폴더"
+        int movedOut = 0; std::string movedOutTo;     // 동기화 밖 다른 자리로 옮김 (PC: 파일 번호로 찾음 / NAS: inode 로 찾음)
+        int byPc = 0; std::string pcName, pcAct; int64_t pcAtMs = 0;   // NAS에서 사라짐: Mydrive 를 쓰는 다른 기기가 지우거나 옮김 (서버 기록)
+        int nasBin = 0; int64_t nasBinAtMs = 0;       // NAS에서 사라짐: 공유 폴더 #recycle 에 있음 (DSM·SMB 로 직접 지움)
         std::vector<std::string> samples;             // 파일 이름 몇 개
     };
+    // 묶음 하나만 정하기: 그 폴더(rel)의 'PC에서 사라짐'(lostOnPC) 또는 'NAS에서 사라짐' 항목만 지우거나 되살림
+    void ConfirmDir(const std::string& rel, bool lostOnPC) { { std::lock_guard<std::mutex> g(cfMu_); grpConfirm_.push_back({rel, lostOnPC}); } runNow_ = true; Kick(); }
+    void RestoreDir(const std::string& rel, bool lostOnPC) { { std::lock_guard<std::mutex> g(cfMu_); grpRestore_.push_back({rel, lostOnPC}); } runNow_ = true; Kick(); }
     int64_t HeldSinceMs() { std::lock_guard<std::mutex> g(cfMu_); return heldSince_; }   // 처음 알아챈 때
     std::vector<HeldDir> HeldDirs(int* groups) { std::lock_guard<std::mutex> g(cfMu_); if (groups) *groups = heldGroups_; return heldDirs_; }
     std::wstring HeldFile() const { return cfg_.stateDir + L"\\" + W(cfg_.name) + L" 삭제 보류 목록.txt"; }
@@ -232,6 +238,11 @@ private:
     int movedN_ = 0; std::string movedConn_; uint64_t movedAt_ = 0;
     std::atomic<bool> confirmMoved_{false};
     std::set<std::string> allowDel_;   // [옮긴 것으로 처리]로 보류를 푼 항목 (mu_ 로 보호)
+    std::set<std::string> allowDelR_;  // 묶음별 [지우기]로 보류를 푼 'PC에서 사라짐' 항목 (NAS 에서도 지움)
+    std::vector<std::pair<std::string, bool>> grpConfirm_, grpRestore_;   // 묶음별 [지우기]·[되살리기] 요청 (cfMu_)
+    bool stickyL_ = false, stickyR_ = false;   // 한 번 보류되면 그 방향은 모두 정할 때까지 계속 보류 (일부를 되살려 한도 아래로 내려가도 나머지가 저절로 지워지지 않게)
+    struct Why { char k = 0; std::string pc, act, to; int64_t t = 0; };   // NAS에서 사라진 까닭 (서버 /v1/whydel): 'p' 다른 기기 'm' 옮김 'r' #recycle 'u' 모름
+    std::map<std::string, Why> why_;
     // 다른 연결이 찾아볼 NAS 파일 색인: MoveKey → 경로 (rkMu_ 만 잡음, g_engMu 를 잡은 채로도 됨)
     std::atomic<uint64_t> rkWant_{0}; std::mutex rkMu_; std::unordered_map<std::string, std::string> rkIdx_; int64_t rkSeq_ = -1;
     void NoteConflict(const std::string& p) { std::lock_guard<std::mutex> g(cfMu_); if (newConf_.size() < 500) newConf_.push_back(p); }
