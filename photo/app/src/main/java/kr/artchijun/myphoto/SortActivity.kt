@@ -47,6 +47,7 @@ class SortActivity : Activity() {
     private val opened = HashSet<String>()     // 펼친 날 (묶음+날)
     private var camN = -1                     // 카메라 폴더 사진 수
     private var showSettings = false
+    private var tab = 0                       // 0 옮길 사진 · 1 곳 짝 확인
     @Volatile private var quit = false
     @Volatile private var halt = false
 
@@ -57,7 +58,7 @@ class SortActivity : Activity() {
         val top = ui.row(ui.iconBtn(Glyph("back", ui.text), "뒤로") { @Suppress("DEPRECATION") onBackPressed() }, ui.label("사진 정리", 18f, ui.text, bold = true).apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(4) } })
             .apply { setBackgroundColor(ui.panel); setPadding(ui.dp(4), ui.dp(4), ui.dp(8), ui.dp(4)) }
         body = ui.col().apply { setPadding(ui.dp(16), ui.dp(8), ui.dp(16), ui.dp(32)) }
-        val root = ui.col(top, ScrollView(this).apply { addView(body); layoutParams = ui.lp(h = 0, weight = 1f); setBackgroundColor(ui.bg) })
+        val root = ui.col(top, GripScroll(this).apply { addView(body); layoutParams = ui.lp(h = 0, weight = 1f); setBackgroundColor(ui.bg) })
         ui.insets(root)
         setContentView(root)
     }
@@ -174,6 +175,12 @@ class SortActivity : Activity() {
         body.removeAllViews()
         if (showSettings) { settings(); return }
         val nSug = groups.sumOf { it.entries.size }
+        // 맨 위: 탭 두 개
+        fun tabBtn(t: String, i: Int) = ui.button(t, primary = tab == i) { if (tab != i) { tab = i; build() } }.apply { textSize = 14.5f }
+        body.addView(ui.row(tabBtn("옮길 사진" + if (nSug > 0) " ${n(nSug)}장" else "", 0).apply { layoutParams = ui.lp(0, weight = 1f) },
+            tabBtn("곳 짝 확인" + if (pairs.isNotEmpty()) " ${pairs.size}" else "", 1).apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(8) } })
+            .apply { setPadding(0, ui.dp(4), 0, ui.dp(4)) })
+        if (tab == 1) { placesPage(); return }
 
         // 위: 지금 할 일 하나
         val (title, desc, btn) = when {
@@ -192,12 +199,7 @@ class SortActivity : Activity() {
         }.apply { textSize = 16f; layoutParams = ui.lp().apply { bottomMargin = ui.dp(10) } }
         body.addView(card(*kids.toTypedArray()))
 
-        // 가운데: 곳↔폴더 짝 확인 (한 번에 3곳까지), 묶음 카드
-        if (pairs.isNotEmpty() && busy == null) {
-            body.addView(head("곳 ↔ 폴더 짝 확인 — 맞다고 하면 앞으로 그 곳 사진을 그 폴더로 제안" + if (pairs.size > 3) " (${pairs.size}곳 가운데 3곳)" else ""))
-            for (p in pairs.take(3)) body.addView(pairCard(p))
-        }
-        if (groups.isNotEmpty()) body.addView(head("옮길 곳 제안"))
+        // 가운데: 묶음 카드
         for (g in groups) body.addView(groupCard(g))
         if (nSug > 0 && busy == null) {
             body.addView(ui.label(st.lastMsg, 12.5f, ui.sub).apply { setPadding(ui.dp(4), ui.dp(12), ui.dp(4), 0) })
@@ -215,6 +217,31 @@ class SortActivity : Activity() {
             "나누는 기준 · 견줄 폴더 · 새로 찍는 사진 자동 살펴보기 " + (if (st.on) "켜짐" else "꺼짐") + "  ›") { showSettings = true; build() }).apply { layoutParams = ui.lp(top = 20) })
     }
 
+    /** 곳 짝 확인 탭: 짝 후보 전부 + 정한 곳 규칙 */
+    private fun placesPage() {
+        if (busy != null) body.addView(card(ui.label(busy!!, 15f, ui.accent, bold = true).apply { tag = "state"; setPadding(0, ui.dp(10), 0, ui.dp(10)) }))
+        body.addView(ui.label("내 폴더 사진을 보고 \"이 곳 사진은 주로 이 폴더에\" 있는 곳을 찾았습니다. 맞다고 하면 앞으로 그 곳(둘레 1.5km)에서 찍은 카메라 사진을 그 폴더로 제안합니다 (옮길 사진 탭).", 13f, ui.sub)
+            .apply { setPadding(ui.dp(4), ui.dp(8), ui.dp(4), 0) })
+        if (pairs.isEmpty()) body.addView(card(ui.label(if (st.lastRun > 0) "새 짝 후보가 없습니다" else "옮길 사진 탭에서 [살펴보기]를 누르면 짝 후보를 찾습니다", 14f, ui.text).apply { setPadding(0, ui.dp(12), 0, ui.dp(12)) }))
+        else { body.addView(head("짝 후보 ${pairs.size}곳")); for (p in pairs) body.addView(pairCard(p)) }
+        body.addView(head("정한 곳 규칙 — 이 곳에서 찍은 사진은 이 폴더로"))
+        val rules = Sort.places(this, 1)
+        body.addView(card(*(rules.map { r ->
+            item("${r.name.ifEmpty { "이름 모를 곳" }} → " + r.folders.joinToString(" / ") { Learn.leaf(it) }, "둘레 1.5km — 누르면 폴더·이름 고치기, 지우기") {
+                AlertDialog.Builder(this).setTitle(r.name.ifEmpty { "이 곳" }).setItems(arrayOf("폴더 고치기", "이름 바꾸기", "규칙 지우기")) { _, k ->
+                    if (k == 1) renamePlace(r)
+                    else if (k == 0) pickFolders("이 곳 사진을 넣을 폴더", r.folders) { sel -> Sort.setRule(this, r.id, sel); toast("고쳤습니다 — 살펴보기를 누르면 맞춰 제안합니다"); build() }
+                    else { Sort.dropRule(this, r.id); toast("지웠습니다 (이 곳은 짝 후보로도 다시 묻지 않음)"); build() }
+                }.show()
+            }
+        } + item("＋ 규칙 더하기", "사진 하나를 고르면 그 사진을 찍은 곳(둘레 1.5km)에 폴더를 짝지어 둡니다", ui.accent) {
+            @Suppress("DEPRECATION") try { startActivityForResult(Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI), 21) } catch (e: Exception) { toast("사진 고르기를 열지 못했습니다") }
+        } + item("짝 다시 찾기", "'아니에요' 한 곳·지운 규칙도 다시 짝 후보로 봅니다 — 누르면 다시 살펴봄") {
+            Sort.forgetPairs(this); scan()
+        }).toTypedArray()))
+
+    }
+
     /** 짝 후보 하나: 이 곳 사진이 주로 든 폴더들 · [맞아요] [다른 폴더] [아니에요] */
     private fun pairCard(p: Sort.Place): View = card(
         ui.label("「${p.name.ifEmpty { "이름 모를 곳" }}」에서 찍은 사진  ✎", 16f, ui.text, bold = true).apply { setPadding(0, ui.dp(10), 0, 0); setOnClickListener { renamePlace(p) } },
@@ -222,8 +249,8 @@ class SortActivity : Activity() {
         ui.label("주로 든 폴더: " + p.folders.zip(p.counts).joinToString(" · ") { (f, k) -> "${Learn.leaf(f)} ${n(k)}장" }, 14f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0) },
         ui.label("맞다고 하면, 앞으로 이 곳에서 찍은 카메라 사진을 " + (if (p.folders.size > 1) "이 폴더들 가운데 하나로 날짜마다 골라" else "이 폴더로") + " 제안합니다.", 12.5f, ui.sub).apply { setPadding(0, ui.dp(4), 0, 0) },
         preview(p.sample),
-        ui.row(small("맞아요", true) { Sort.setRule(this, p.id, p.folders); toast("곳 규칙을 만들었습니다 — 다시 살펴봅니다"); scan() }.apply { layoutParams = ui.lp(0, weight = 1f) },
-            small("다른 폴더") { pickFolders("이 곳 사진을 넣을 폴더 (여럿 고를 수 있음)", p.folders) { sel -> Sort.setRule(this, p.id, sel); toast("곳 규칙을 만들었습니다 — 다시 살펴봅니다"); scan() } }
+        ui.row(small("맞아요", true) { Sort.setRule(this, p.id, p.folders); toast("곳 규칙을 만들었습니다 — 다시 살펴본 뒤 옮길 사진 탭에 제안이 생깁니다"); scan() }.apply { layoutParams = ui.lp(0, weight = 1f) },
+            small("다른 폴더") { pickFolders("이 곳 사진을 넣을 폴더 (여럿 고를 수 있음)", p.folders) { sel -> Sort.setRule(this, p.id, sel); toast("곳 규칙을 만들었습니다 — 다시 살펴본 뒤 옮길 사진 탭에 제안이 생깁니다"); scan() } }
                 .apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } },
             small("아니에요") { Sort.dropRule(this, p.id); reload() }.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
             .apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) })
@@ -427,21 +454,7 @@ class SortActivity : Activity() {
             "③ 처음 가 본 곳(앞서 30km 안에서 찍은 사진 없음) 사진이 20장 넘게 이어지면(하루라도) 여행 → 새 폴더 '날짜 나라 여행' 하나\n" +
             "· 위치가 없거나, 두 폴더가 비슷하게 맞으면 → 그대로 둠", 13f, ui.text).apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) }))
 
-        body.addView(head("곳 규칙 — 이 곳에서 찍은 사진은 이 폴더로"))
-        val rules = Sort.places(this, 1)
-        body.addView(card(*(rules.map { r ->
-            item("${r.name.ifEmpty { "이름 모를 곳" }} → " + r.folders.joinToString(" / ") { Learn.leaf(it) }, "둘레 1.5km — 누르면 폴더·이름 고치기, 지우기") {
-                AlertDialog.Builder(this).setTitle(r.name.ifEmpty { "이 곳" }).setItems(arrayOf("폴더 고치기", "이름 바꾸기", "규칙 지우기")) { _, k ->
-                    if (k == 1) renamePlace(r)
-                    else if (k == 0) pickFolders("이 곳 사진을 넣을 폴더", r.folders) { sel -> Sort.setRule(this, r.id, sel); toast("고쳤습니다 — 살펴보기를 누르면 맞춰 제안합니다"); build() }
-                    else { Sort.dropRule(this, r.id); toast("지웠습니다 (이 곳은 짝 후보로도 다시 묻지 않음)"); build() }
-                }.show()
-            }
-        } + item("＋ 규칙 더하기", "사진 하나를 고르면 그 사진을 찍은 곳(둘레 1.5km)에 폴더를 짝지어 둡니다", ui.accent) {
-            @Suppress("DEPRECATION") try { startActivityForResult(Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI), 21) } catch (e: Exception) { toast("사진 고르기를 열지 못했습니다") }
-        } + item("짝 다시 찾기", "'아니에요' 한 곳·지운 규칙도 다시 짝 후보로 봅니다 — 누르면 다시 살펴봄") {
-            Sort.forgetPairs(this); showSettings = false; scan()
-        }).toTypedArray()))
+        body.addView(card(item("곳 규칙 ${n(Sort.places(this, 1).size)}곳  ›", "곳 규칙 보기·고치기·더하기는 위쪽 '곳 짝 확인' 탭에 있습니다", ui.accent) { showSettings = false; tab = 1; build() }))
 
         body.addView(head("자동"))
         body.addView(card(

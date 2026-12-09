@@ -232,7 +232,7 @@ object Sort {
      * OpenStreetMap 지명 찾기(무료)를 1초에 한 번만 묻고, 찾은 것은 적어 둠. 안 되면 빈 글.
      */
     fun spotName(ctx: Context, lat: Double, lon: Double): String {
-        val k = "%.3f,%.3f".format(Locale.US, lat, lon)
+        val k = "2|%.3f,%.3f".format(Locale.US, lat, lon)   // 2| = 가게 이름을 빼기로 한 뒤의 이름
         db(ctx).rawQuery("SELECT name FROM names WHERE k=?", arrayOf(k)).use { c -> if (c.moveToFirst()) return c.getString(0) ?: "" }
         if (osmLeft <= 0) return ""
         osmLeft--
@@ -251,7 +251,12 @@ object Sort {
         val a = o.optJSONObject("address") ?: org.json.JSONObject()
         fun first(vararg ks: String) = ks.map { a.optString(it) }.firstOrNull { it.isNotBlank() }.orEmpty()
         val name = o.optString("name")
-        val poi = name.isNotBlank() && o.optString("category") !in setOf("highway", "place", "boundary", "landuse", "railway", "natural", "waterway")
+        // 이름으로 쓸 만한 곳만: 학교·연구소·명소·공원·이름 있는 건물 (가게·약국·식당 같은 것은 동네 이름으로)
+        val cat = o.optString("category"); val type = o.optString("type")
+        val poi = name.isNotBlank() && (cat in setOf("tourism", "historic", "leisure", "building") ||
+            (cat == "office" && type in setOf("research", "educational_institution", "government", "architect")) ||
+            (cat == "amenity" && type in setOf("university", "college", "school", "kindergarten", "hospital", "place_of_worship", "theatre", "arts_centre",
+                "library", "townhall", "community_centre", "research_institute", "conference_centre", "exhibition_centre", "museum")))
         val area = listOf(first("borough", "city_district", "suburb", "town", "city", "village", "county"), first("quarter", "neighbourhood", "hamlet"))
             .filter { it.isNotEmpty() }.distinct().joinToString(" ")
         Learn.clean(if (poi) name else area.ifEmpty { name })

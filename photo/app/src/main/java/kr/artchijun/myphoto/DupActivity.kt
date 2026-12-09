@@ -93,7 +93,7 @@ class DupActivity : Activity() {
             val t = java.text.SimpleDateFormat("H:mm", java.util.Locale.KOREA).format(java.util.Date(lastFoundAt))
             col.addView(ui.button("지난 결과 다시 보기 (${l.size}묶음 · $t 에 찾음)", primary = false) { groups = l; results() }.apply { layoutParams = ui.lp(h = ui.dp(44), top = 12) }, col.childCount)
         }
-        body.removeAllViews(); body.addView(ScrollView(this).apply { addView(col) })
+        body.removeAllViews(); body.addView(GripScroll(this).apply { addView(col) })
     }
 
     // ---------- 찾을 범위: 서버 전체 · 고른 폴더 ----------
