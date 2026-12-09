@@ -9,7 +9,9 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.util.Size
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Toast
@@ -18,13 +20,15 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.Executors
 
-/** 새 사진 자동 정리 설정: 켜기 · 권한 · 기준(종류 → 폴더) · 담을 곳 · 미리 보기 · 옮긴 사진 되돌리기. 항목마다 짧은 설명 */
+/** 새 사진 자동 정리: 제안 받아들이기 · 켜기 · 배울 폴더 고르기 · 옮기는 방식 · 미리 보기 · 옮긴 사진 되돌리기. 항목마다 짧은 설명 */
 class SortActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(Ui.wrap(base)) }
     private lateinit var ui: Ui
     private lateinit var st: Sort.Settings
     private lateinit var body: LinearLayout
     private val bg = Executors.newSingleThreadExecutor()
+    private val thumbs = Executors.newFixedThreadPool(2)
+    private var busy: String? = null   // 배우는 중·정리 중일 때 위에 보이는 글
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -38,92 +42,146 @@ class SortActivity : Activity() {
         setContentView(root)
     }
     override fun onResume() { super.onResume(); build() }
-    override fun onDestroy() { super.onDestroy(); bg.shutdownNow() }
+    override fun onDestroy() { super.onDestroy(); bg.shutdownNow(); thumbs.shutdownNow() }
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) { super.onRequestPermissionsResult(code, perms, res); build() }
 
     private fun head(s: String) = ui.label(s, 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(top = 20) }
     private fun card(vararg kids: View) = ui.col(*kids).apply { background = ui.round(ui.panel2, 12); setPadding(ui.dp(16), ui.dp(6), ui.dp(16), ui.dp(6)); layoutParams = ui.lp(top = 10) }
     private fun item(title: String, desc: String, color: Int = ui.text, onClick: () -> Unit) =
         ui.col(ui.label(title, 15f, color), ui.label(desc, 12.5f, ui.sub)).apply { setPadding(0, ui.dp(10), 0, ui.dp(10)); background = ui.press(null); setOnClickListener { onClick() } }
+    /** 작은 사진이 붙은 줄 */
+    private fun photoItem(uri: Uri, title: String, desc: String, onClick: () -> Unit): View {
+        val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true; layoutParams = LinearLayout.LayoutParams(ui.dp(52), ui.dp(52)).apply { rightMargin = ui.dp(12) } }
+        thumbs.execute { val b = try { contentResolver.loadThumbnail(uri, Size(160, 160), null) } catch (e: Exception) { null }; if (b != null) runOnUiThread { if (!isFinishing) iv.setImageBitmap(b) } }
+        return ui.row(iv, ui.col(ui.label(title, 15f, ui.text), ui.label(desc, 12.5f, ui.sub)).apply { layoutParams = ui.lp(0, weight = 1f) })
+            .apply { setPadding(0, ui.dp(8), 0, ui.dp(8)); background = ui.press(null); setOnClickListener { onClick() } }
+    }
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
+    private fun time(t: Long) = SimpleDateFormat("M/d HH:mm", Locale.KOREA).format(Date(t))
 
     private fun canRead() = checkSelfPermission(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
     private fun askRead() {
-        val want = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.POST_NOTIFICATIONS) else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
+        val want = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.ACCESS_MEDIA_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+                   else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.ACCESS_MEDIA_LOCATION)
         requestPermissions(want, 8)
     }
     private fun askAllFiles() {
         if (Build.VERSION.SDK_INT < 30) { toast("안드로이드 11 이상에서만 됩니다"); return }
         AlertDialog.Builder(this).setTitle("'모든 파일 접근' 권한")
-            .setMessage("카메라가 찍은 사진을 묻지 않고 다른 폴더로 옮기려면 이 권한이 필요합니다.\n\n다음 화면에서 Myphoto 를 '허용'으로 바꿔 주세요.\n\nMyphoto 는 이 권한으로 카메라 폴더의 새 사진을 옮기는 일만 합니다. 사진을 지우지 않습니다.")
+            .setMessage("카메라가 찍은 사진을 다른 폴더로 옮기려면 이 권한이 필요합니다.\n\n다음 화면에서 Myphoto 를 '허용'으로 바꿔 주세요.\n\nMyphoto 는 이 권한으로 카메라 폴더의 새 사진을 옮기는 일만 합니다. 사진을 지우지 않습니다.")
             .setPositiveButton("설정 열기") { _, _ ->
                 try { startActivity(Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION, Uri.parse("package:$packageName"))) }
                 catch (e: Exception) { try { startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION)) } catch (e2: Exception) { toast("설정 화면을 열지 못했습니다") } }
             }.setNegativeButton("그만", null).show()
     }
 
+    /** 뒤에서 하는 일 (배우기·정리·옮기기): 하는 동안 위에 글을 보이고, 끝나면 화면을 새로 */
+    private fun work(what: String, job: () -> String?) {
+        if (busy != null) { toast("하던 일이 끝난 뒤에 눌러 주세요"); return }
+        busy = what; build()
+        bg.execute {
+            val msg = try { job() } catch (e: Throwable) { "하지 못했습니다: ${e.message ?: e.javaClass.simpleName}" }
+            runOnUiThread { busy = null; if (!isFinishing) { if (msg != null) toast(msg); build() } }
+        }
+    }
+    private fun learning(p: Sort.LearnProgress) { if (p.total > 0) runOnUiThread { busy = "폴더의 사진에서 배우는 중  ${p.done} / ${p.total}장"; (body.getChildAt(0) as? android.widget.TextView)?.text = busy } }
+
     private fun turn(on: Boolean) {
         if (on) {
-            if (st.rules.isEmpty()) { toast("먼저 아래 '기준'에서 옮길 종류를 하나 이상 켜 주세요"); return }
+            if (st.folders.isEmpty()) { toast("먼저 아래에서 배울 폴더를 골라 주세요"); return }
             if (!canRead()) { askRead(); return }
-            if (!Sort.allowed()) { askAllFiles(); return }
             st.since = System.currentTimeMillis()   // 지금부터 찍는 사진만
         }
         st.on = on
         SortSchedule.schedule(this)
-        build()
+        if (on) work("폴더의 사진에서 배우는 중…") { Sort.run(this, onLearn = ::learning); "켰습니다. 지금부터 찍는 사진에 폴더를 제안합니다" } else build()
     }
 
     private fun build() {
         body.removeAllViews()
-        val rules = st.rules
         val on = st.on
-        body.addView(ui.label("카메라로 새로 찍은 사진을 휴대폰이 알아보고, 아래 기준대로 폴더에 나눠 담습니다. 갤러리에는 폴더마다 앨범으로 보입니다.\n사진은 휴대폰 밖으로 나가지 않고, 옮긴 사진은 언제든 되돌릴 수 있습니다.", 13f, ui.sub).apply { layoutParams = ui.lp(top = 8) })
+        val folders = st.folders
+        body.addView(ui.label(busy ?: "내가 폴더에 나눠 담아 둔 사진에서 배워, 새로 찍은 사진이 어느 폴더에 갈지 제안합니다. 모습 · 찍은 곳 · 찍은 때가 닮은 폴더를 찾습니다.\n사진은 휴대폰 밖으로 나가지 않고, 옮긴 사진은 언제든 되돌릴 수 있습니다.", 13f, if (busy != null) ui.accent else ui.sub).apply { layoutParams = ui.lp(top = 8) })
 
+        // ----- 제안 -----
+        val sug = Sort.recent(this, 40, Sort.SUGGEST)
+        if (sug.isNotEmpty()) {
+            val total = Sort.count(this, Sort.SUGGEST)
+            body.addView(head("제안 ${total}장 — 누르면 옮기거나 다른 폴더를 고름"))
+            body.addView(card(*(sug.map { e ->
+                photoItem(e.uri, "→ " + Learn.leaf(e.dst), e.why + "  ·  " + e.name) { suggestDialog(e) } as View
+            } + item("제안대로 모두 옮기기", "위 제안 ${total}장을 한 번에 옮깁니다 (옮긴 뒤에도 하나씩 되돌릴 수 있음)", ui.accent) {
+                if (!Sort.allowed()) askAllFiles() else work("옮기는 중…") {
+                    var ok = 0; var bad = 0
+                    for (e in Sort.recent(this, 1000, Sort.SUGGEST)) if (Sort.accept(this, e) == null) ok++ else bad++
+                    BackupSchedule.soon(this, 5_000)
+                    "옮김 ${ok}장" + if (bad > 0) " · 못 옮김 ${bad}장" else ""
+                }
+            }).toTypedArray()))
+        }
+
+        // ----- 켜기 -----
         body.addView(head("켜기"))
         val kids = arrayListOf<View>(
             item(if (on) "자동 정리: 켜짐" else "자동 정리: 꺼짐",
-                if (on) "켠 때(" + SimpleDateFormat("M월 d일 HH:mm", Locale.KOREA).format(Date(st.since)) + ") 뒤에 찍은 사진만 정리합니다. 예전 사진은 건드리지 않습니다 — 누르면 끔"
-                else "누르면 켬 — 지금부터 찍는 사진만 정리합니다 (예전 사진은 그대로)", if (on) ui.accent else ui.text) { turn(!on) },
-            item("'모든 파일 접근' 권한: " + if (Sort.allowed()) "허용됨" else "필요",
-                "카메라가 찍은 사진을 묻지 않고 옮기려면 필요 — 누르면 설정 화면", if (Sort.allowed()) ui.text else ui.red) { askAllFiles() },
+                if (on) "켠 때(" + SimpleDateFormat("M월 d일 HH:mm", Locale.KOREA).format(Date(st.since)) + ") 뒤에 찍은 사진만 봅니다. 예전 사진은 건드리지 않습니다 — 누르면 끔"
+                else "누르면 켬 — 지금부터 찍는 사진만 봅니다 (예전 사진은 그대로)", if (on) ui.accent else ui.text) { turn(!on) },
+            item("'모든 파일 접근' 권한: " + if (Sort.allowed()) "허용됨" else "아직 없음",
+                "사진을 옮길 때 필요합니다 (제안을 보기만 할 때는 없어도 됨) — 누르면 설정 화면", if (Sort.allowed()) ui.text else ui.sub) { askAllFiles() },
         )
-        if (on) kids += item("지금 정리", (st.lastMsg.ifEmpty { "아직 돈 적 없음" }) + (if (st.lastRun > 0) "  (" + SimpleDateFormat("M/d HH:mm", Locale.KOREA).format(Date(st.lastRun)) + ")" else "") + " — 누르면 기다리지 않고 바로 한 번 정리") {
-            toast("정리하는 중…")
-            bg.execute { val r = Sort.run(this, force = true); runOnUiThread { if (!isFinishing) { toast(r.msg); build() } } }
+        if (on) kids += item("지금 정리", (st.lastMsg.ifEmpty { "아직 돈 적 없음" }) + (if (st.lastRun > 0) "  (" + time(st.lastRun) + ")" else "") + " — 누르면 기다리지 않고 바로 한 번 봄") {
+            work("새 사진을 보는 중…") { Sort.run(this, force = true, onLearn = ::learning).msg }
         }
         body.addView(card(*kids.toTypedArray()))
 
-        body.addView(head("기준 — 어떤 사진을 어느 폴더로"))
-        body.addView(card(*SortRules.kinds.map { k ->
-            val f = rules[k.id]
-            item(if (f != null) "${Classify.name(k.id)}  →  $f 폴더" else "${Classify.name(k.id)}  —  옮기지 않음",
-                k.desc + (if (f != null) " · " + SortRules.target(st.base, f).trimEnd('/') else ""), if (f != null) ui.text else ui.sub) { editRule(k, f) }
-        }.toTypedArray()))
+        // ----- 배울 폴더 -----
+        body.addView(head("배울 폴더 — 여기 든 사진과 닮은 새 사진을 이 폴더로"))
+        if (!canRead()) body.addView(card(item("사진 읽기 권한이 필요합니다", "누르면 권한을 묻습니다", ui.red) { askRead() }))
+        else {
+            val learned = Sort.learned(this)
+            val all = Sort.phoneFolders(this)
+            val rows = all.map { (rel, n) ->
+                val picked = rel in folders
+                val l = learned[rel] ?: 0
+                item((if (picked) "✓  " else "     ") + rel.trimEnd('/').removePrefix("DCIM/"),
+                    "사진 ${n}장" + (if (picked) (if (l > 0) " · 본보기 ${l}장" else " · 아직 배우지 않음") + (if (n < 3) " · 3장은 있어야 짐작함" else "") else ""), if (picked) ui.text else ui.sub) {
+                    st.folders = if (picked) folders - rel else folders + rel
+                    if (st.folders.isEmpty() && st.on) { st.on = false; SortSchedule.schedule(this); toast("배울 폴더가 없어 자동 정리를 껐습니다") }
+                    build()
+                }
+            }
+            val gone = (folders - all.map { it.first }.toSet()).map { rel -> item("✓  " + rel.trimEnd('/'), "지금은 사진이 없는 폴더 — 누르면 뺌", ui.sub) { st.folders = folders - rel; build() } }
+            body.addView(card(*(rows + gone + item("새 폴더 만들기", "이름을 정하면 DCIM 아래에 만들고 배울 폴더에 넣습니다. 갤러리에서 사진을 3장 넘게 넣으면 그때부터 짐작합니다", ui.accent) { newFolder() }).toTypedArray()))
+        }
 
-        body.addView(head("옮기는 방법"))
-        val bases = listOf("DCIM/Camera" to "카메라 폴더 안 (DCIM/Camera/음식 …)", "Pictures/Myphoto" to "사진 폴더 (Pictures/Myphoto/음식 …)")
-        val mins = listOf(1.0f to "확실할 때만 (기본)", 0.7f to "보통 — 더 많이 옮기지만 가끔 틀림")
+        // ----- 옮기는 방식 -----
+        body.addView(head("옮기는 방식"))
+        val levels = arrayOf("까다롭게 — 많이 닮았을 때만", "보통 (기본)", "넉넉하게 — 더 많이 제안하지만 더 자주 틀림")
         body.addView(card(
-            item("담을 곳", (bases.firstOrNull { it.first == st.base }?.second ?: st.base) + " — 이 아래에 종류 폴더를 만듭니다. 카메라 폴더를 백업하고 있으면 옮긴 폴더도 자동으로 백업에 넣습니다") {
-                AlertDialog.Builder(this).setTitle("담을 곳").setSingleChoiceItems(bases.map { it.second }.toTypedArray(), bases.indexOfFirst { it.first == st.base }) { d, i -> st.base = bases[i].first; d.dismiss(); build() }.show()
+            item("확실한 사진: " + if (st.auto) "묻지 않고 옮김" else "제안만 (기본)",
+                if (st.auto) "아주 닮았고 다른 폴더와 헷갈리지 않는 사진은 바로 옮기고, 나머지는 제안으로 둡니다 — 누르면 '제안만'으로"
+                else "모든 사진을 제안으로만 두고 내가 눌러서 옮깁니다. 제안이 잘 맞는 것을 본 뒤에 바꾸기를 권합니다 — 누르면 '묻지 않고 옮김'으로") {
+                if (!st.auto && !Sort.allowed()) { askAllFiles(); return@item }
+                st.auto = !st.auto; build()
             },
-            item("얼마나 확실할 때 옮길지", (mins.firstOrNull { it.first == st.min }?.second ?: mins[0].second) + " — 애매한 사진은 카메라 폴더에 그대로 둡니다") {
-                AlertDialog.Builder(this).setTitle("얼마나 확실할 때 옮길지").setSingleChoiceItems(mins.map { it.second }.toTypedArray(), mins.indexOfFirst { it.first == st.min }.coerceAtLeast(0)) { d, i -> st.min = mins[i].first; d.dismiss(); build() }.show()
+            item("얼마나 닮아야 제안할지", levels[st.level] + " — 닮은 폴더가 없으면 카메라 폴더에 그대로 둡니다") {
+                AlertDialog.Builder(this).setTitle("얼마나 닮아야 제안할지").setSingleChoiceItems(levels, st.level) { d, i -> st.level = i; d.dismiss(); build() }.show()
             },
-            item("미리 보기", "카메라 폴더의 최근 사진 20장을 옮기지 않고, 어떤 종류로 보는지만 알려 줍니다 (켜기 전에 얼마나 맞는지 보기)") { preview() },
+            item("미리 보기", "카메라 폴더의 최근 사진 20장을 옮기지 않고, 어느 폴더로 짐작하는지와 점수를 보여 줍니다 (켜기 전에 얼마나 맞는지 보기)") { preview() },
         ))
 
-        val moved = Sort.recent(this, 30)
-        body.addView(head("최근에 옮긴 사진" + if (moved.isEmpty()) "" else " (모두 ${Sort.count(this, Sort.MOVED)}장)"))
-        if (moved.isEmpty()) body.addView(card(item("아직 없음", "옮긴 사진이 여기에 보입니다. 누르면 원래 자리로 되돌립니다") {}))
-        else body.addView(card(*moved.map { e ->
-            item(e.name, "→ " + e.dst.trimEnd('/') + "  ·  " + SimpleDateFormat("M/d HH:mm", Locale.KOREA).format(Date(e.at)) + " — 누르면 되돌리기") {
-                AlertDialog.Builder(this).setTitle("되돌릴까요?").setMessage("${e.name}\n${e.dst.trimEnd('/')} → ${e.src.trimEnd('/')}\n\n되돌린 사진은 다시 자동으로 옮기지 않습니다.")
-                    .setPositiveButton("되돌리기") { _, _ -> bg.execute { val err = Sort.undo(this, e); runOnUiThread { if (!isFinishing) { toast(err ?: "되돌렸습니다"); build() } } } }
-                    .setNegativeButton("그만", null).show()
-            }
-        }.toTypedArray()))
+        // ----- 옮긴 사진 -----
+        val moved = Sort.recent(this, 30, Sort.MOVED)
+        if (moved.isNotEmpty()) {
+            body.addView(head("최근에 옮긴 사진 (모두 ${Sort.count(this, Sort.MOVED)}장) — 누르면 되돌리기"))
+            body.addView(card(*moved.map { e ->
+                item(e.name, "→ " + e.dst.trimEnd('/') + "  ·  " + time(e.at) + "  ·  " + e.why) {
+                    AlertDialog.Builder(this).setTitle("되돌릴까요?").setMessage("${e.name}\n${e.dst.trimEnd('/')} → ${e.src.trimEnd('/')}\n\n되돌린 사진은 다시 제안하지 않습니다.")
+                        .setPositiveButton("되돌리기") { _, _ -> work("되돌리는 중…") { Sort.undo(this, e) ?: "되돌렸습니다" } }
+                        .setNegativeButton("그만", null).show()
+                }
+            }.toTypedArray()))
+        }
         val failed = Sort.recent(this, 5, Sort.FAILED)
         if (failed.isNotEmpty()) {
             body.addView(head("옮기지 못한 사진"))
@@ -131,34 +189,40 @@ class SortActivity : Activity() {
         }
     }
 
-    /** 종류 하나의 기준: 폴더 이름을 정해 옮기기 / 옮기지 않기 */
-    private fun editRule(k: SortRules.Kind, cur: String?) {
-        val e = ui.input("폴더 이름", cur ?: k.folder)
-        fun save(folder: String?) {
-            val m = LinkedHashMap(st.rules)
-            if (folder == null) m.remove(k.id) else m[k.id] = folder
-            st.rules = m
-            if (m.isEmpty() && st.on) { st.on = false; SortSchedule.schedule(this); toast("켜 둔 기준이 없어 자동 정리를 껐습니다") }
-            build()
-        }
-        AlertDialog.Builder(this).setTitle(Classify.name(k.id)).setMessage(k.desc + "\n\n이 종류의 새 사진을 담을 폴더 이름:")
-            .setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
-            .setPositiveButton("이 폴더로 옮기기") { _, _ ->
-                val f = SortRules.clean(e.text.toString())
-                if (f.isEmpty()) toast("폴더 이름을 적어 주세요") else save(f)
+    /** 제안 하나: 제안대로 옮기기 · 다른 폴더 고르기 · 그대로 두기 */
+    private fun suggestDialog(e: Sort.Entry) {
+        fun go(to: String) { if (!Sort.allowed()) askAllFiles() else work("옮기는 중…") { (Sort.accept(this, e, to) ?: "옮겼습니다: ${Learn.leaf(to)}").also { BackupSchedule.soon(this, 5_000) } } }
+        AlertDialog.Builder(this).setTitle(e.name).setMessage("${Learn.leaf(e.dst)} 폴더 같습니다 (${e.why})")
+            .setPositiveButton("${Learn.leaf(e.dst)}(으)로 옮기기") { _, _ -> go(e.dst) }
+            .setNeutralButton("다른 폴더…") { _, _ ->
+                val fs = st.folders.sortedBy { it.lowercase() }
+                AlertDialog.Builder(this).setTitle("어느 폴더로?").setItems(fs.map { Learn.leaf(it) }.toTypedArray()) { _, i -> go(fs[i]) }.show()
             }
-            .setNeutralButton("옮기지 않기") { _, _ -> save(null) }
-            .setNegativeButton("그만", null).show()
+            .setNegativeButton("그대로 두기") { _, _ -> Sort.dismiss(this, e); build() }.show()
+    }
+
+    private fun newFolder() {
+        val e = ui.input("폴더 이름")
+        AlertDialog.Builder(this).setTitle("새 폴더").setMessage("DCIM 아래에 만듭니다 (갤러리에 앨범으로 보임)")
+            .setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
+            .setPositiveButton("만들기") { _, _ ->
+                val f = Learn.clean(e.text.toString())
+                if (f.isEmpty()) toast("폴더 이름을 적어 주세요") else { st.folders = st.folders + "DCIM/$f/"; build() }
+            }.setNegativeButton("그만", null).show()
     }
 
     private fun preview() {
         if (!canRead()) { askRead(); return }
-        toast("최근 사진을 살펴보는 중…")
+        if (st.folders.isEmpty()) { toast("먼저 배울 폴더를 골라 주세요"); return }
+        if (busy != null) { toast("하던 일이 끝난 뒤에 눌러 주세요"); return }
+        busy = "최근 사진을 살펴보는 중…"; build()
         bg.execute {
-            val r = try { Sort.preview(this, 20) } catch (e: Throwable) { listOf("살펴보지 못했습니다" to (e.message ?: e.javaClass.simpleName)) }
+            val r = try { Sort.preview(this, 20, ::learning) } catch (e: Throwable) { listOf("살펴보지 못했습니다" to (e.message ?: e.javaClass.simpleName)) }
             runOnUiThread {
+                busy = null
                 if (isFinishing) return@runOnUiThread
-                val txt = if (r.isEmpty()) "카메라 폴더(DCIM/Camera)에 사진이 없습니다" else r.joinToString("\n") { it.first + "\n    " + it.second }
+                build()
+                val txt = if (r.isEmpty()) "카메라 폴더(DCIM/Camera)에 사진이 없습니다" else r.joinToString("\n\n") { it.first + "\n" + it.second }
                 AlertDialog.Builder(this).setTitle("미리 보기 (옮기지 않음)").setMessage(txt).setPositiveButton("확인", null).show()
             }
         }
