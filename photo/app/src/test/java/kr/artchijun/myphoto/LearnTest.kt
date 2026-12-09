@@ -82,16 +82,16 @@ class LearnTest {
     }
 
     private val lab = 48.7450 to 9.1050        // 연구소 (집에서 7km)
-    @Test fun 곳_규칙_폴더_하나면_한_달마다_카드() {
+    @Test fun 곳_규칙은_곳마다_카드_하나() {
         val rule = Learn.Rule(7, lab.first, lab.second, listOf("DCIM/연구소/"))
         val july = (0 until 3).map { spot(lab, t0 + it * d) }
         val aug = (0 until 2).map { spot(lab, t0 + 30 * d + it * d, 0.005) }   // 500m쯤 떨어져도 규칙 안
         val far = spot(home, t0)                                              // 규칙 밖
         val plans = Learn.plan(july + aug + far, emptyList(), listOf(rule))
-        assertEquals(2, plans.size)
-        assertTrue(plans.all { it.kind == Learn.RULE && it.folder == "DCIM/연구소/" && it.sure && it.ruleId == 7L })
-        assertEquals(aug.map { it.id }, plans[0].ids)                          // 새것부터
-        assertEquals(3, plans[1].days.size); assertTrue(plans[1].days.all { it.pick == "DCIM/연구소/" })
+        val p = plans.single()                                                  // 달이 달라도 한 장
+        assertTrue(p.kind == Learn.RULE && p.folder == "DCIM/연구소/" && p.sure && p.ruleId == 7L)
+        assertEquals((july + aug).map { it.id }, p.ids)
+        assertEquals(5, p.days.size); assertTrue(p.days.all { it.pick == "DCIM/연구소/" })
     }
 
     @Test fun 곳_규칙_폴더_여럿이면_날짜마다_고름() {

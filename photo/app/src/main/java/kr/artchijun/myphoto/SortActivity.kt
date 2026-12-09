@@ -290,7 +290,23 @@ class SortActivity : Activity() {
         }
         kids += ui.col(ui.label("휴대폰 ${Learn.WATCH.trimEnd('/')} → $to", 12.5f, ui.text), ui.label(srvLine, 12.5f, ui.sub))
             .apply { background = ui.round(ui.bg, 8); setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6)); layoutParams = ui.lp(top = 8) }
-        for ((label, l) in byDay(g.entries)) kids += daySection(g, label, l)
+        val ds = byDay(g.entries).let { if (g.kind == Learn.RULE) it.reversed() else it }   // 곳 카드는 오래 걸치므로 새 날부터
+        if (g.kind == Learn.RULE && g.cands.size > 1) {
+            // 모두 한 폴더로: 누르면 이 카드의 모든 날을 그 폴더로 (날마다 다시 바꿀 수 있음)
+            val all = g.entries.map { it.dst }.toSet().singleOrNull().orEmpty()
+            val row = ui.row().apply { setPadding(0, ui.dp(4), 0, 0) }
+            g.cands.forEachIndexed { i, f ->
+                row.addView(small((if (f == all) "✓ " else "") + Learn.leaf(f), f == all) { Sort.pickDay(this, g.entries.map { it.id }, if (f == all) "" else f); reload() }
+                    .apply { layoutParams = ui.lp(0, weight = 1f).apply { if (i > 0) leftMargin = ui.dp(6) } })
+            }
+            kids += ui.label("모든 날을 한 폴더로 (아래에서 날마다 바꿀 수 있음)", 12.5f, ui.sub).apply { setPadding(0, ui.dp(10), 0, 0) }
+            kids += row
+        }
+        val more = g.key + "#days"
+        val shown = if (ds.size > 10 && more !in opened) ds.take(10) else ds
+        for ((label, l) in shown) kids += daySection(g, label, l)
+        if (ds.size > 10) kids += ui.label(if (more in opened) "날 접기 ▲" else "날 ${n(ds.size - 10)}일 더 보기 ▼", 13f, ui.accent).apply {
+            setPadding(0, ui.dp(10), 0, 0); setOnClickListener { if (!opened.remove(more)) opened += more; build() } }
         val picked = g.entries.count { it.dst.isNotEmpty() }
         kids += when (g.kind) {
             Learn.RULE -> ui.row(small(if (picked == 0) "폴더를 고르세요" else if (picked == c) "고른 대로 옮기기" else "고른 ${n(picked)}장 옮기기", true) { moveGroup(g) }.apply { layoutParams = ui.lp(0, weight = 2f) },
@@ -450,7 +466,7 @@ class SortActivity : Activity() {
         body.addView(card(ui.label(
             "① 같은 때(7일 안) 같은 곳(1km 안)에서 찍은 사진이 이미 든 폴더 → 그 폴더 (가장 믿을 만함)\n" +
             "   집·학교처럼 자주 가는 곳은 그날 같은 곳 사진을 넣어 둔 폴더가 있을 때만\n" +
-            "② 곳 규칙(아래): 그 곳 둘레 1.5km 사진 → 그 폴더. 폴더가 여럿이면 한 달에 카드 하나, 날짜마다 고름 (±7일 안 같은 곳 사진이 든 폴더를 미리 골라 둠)\n" +
+            "② 곳 규칙(곳 짝 확인 탭): 그 곳 둘레 1.5km 사진 → 그 폴더. 곳마다 카드 하나, 폴더가 여럿이면 한 번에 고르거나 날짜마다 고름 (±7일 안 같은 곳 사진이 든 폴더를 미리 골라 둠)\n" +
             "③ 처음 가 본 곳(앞서 30km 안에서 찍은 사진 없음) 사진이 20장 넘게 이어지면(하루라도) 여행 → 새 폴더 '날짜 나라 여행' 하나\n" +
             "· 위치가 없거나, 두 폴더가 비슷하게 맞으면 → 그대로 둠", 13f, ui.text).apply { setPadding(0, ui.dp(10), 0, ui.dp(10)) }))
 

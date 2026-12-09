@@ -367,13 +367,12 @@ object Sort {
                     .maxByOrNull { it.value }?.key?.let { place(ctx, it.first / 10.0, it.second / 10.0).second }.orEmpty()
             }
             val byId = open.associateBy { it.id }
-            val mon = SimpleDateFormat("M월", Locale.KOREA)
             var moved = 0; var sug = 0
             // 이름(지명)은 인터넷을 쓰므로 저장 전에 미리
             val named = plans.map { p ->
                 when (p.kind) {
                     Learn.TRIP -> tripName(ctx, p, homeCountry).let { (t, tags) -> Triple(t, "DCIM/" + t + "/", p.days.flatMap { dd -> dd.ids.map { it to (tags[dd.key] ?: "") } }.toMap()) }
-                    Learn.RULE -> Triple((ruleName[p.ruleId] ?: "").ifEmpty { "이 곳" } + " · " + mon.format(Date(p.from)), p.folder ?: "",
+                    Learn.RULE -> Triple((ruleName[p.ruleId] ?: "").ifEmpty { "이 곳" }, p.folder ?: "",
                         p.days.flatMap { dd -> dd.ids.map { it to dd.note } }.toMap())
                     else -> Triple(Learn.leaf(p.folder!!), p.folder, emptyMap())
                 }

@@ -1,6 +1,5 @@
 package kr.artchijun.myphoto
 
-import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.floor
@@ -10,7 +9,7 @@ import kotlin.math.sqrt
  * 사진 정리의 기준 — "어디서 찍었나"가 첫째 (화면·휴대폰 저장소와 떨어진 순수한 계산 — 시험하기 쉽게).
  *   ① 위치가 없는 사진은 건드리지 않음 (억지로 다 나누지 않음)
  *   ② 같은 때 같은 곳: 그때(자주 가는 곳은 6시간, 그 밖은 7일 안) 같은 곳(1km) 사진이 든 폴더가 있으면 그 폴더
- *   ③ 곳 규칙: 사용자가 맞다고 한 "이 곳 ↔ 폴더(여럿일 수 있음)" — 한 달에 한 장 카드, 날짜마다 폴더를 고름
+ *   ③ 곳 규칙: 사용자가 맞다고 한 "이 곳 ↔ 폴더(여럿일 수 있음)" — 곳마다 카드 한 장, 날짜마다 폴더를 고름
  *        (폴더가 하나면 그 폴더, 여럿이면 ±7일 안 같은 곳 사진이 든 폴더를 미리 고름, 없으면 비워 둠)
  *   ④ 여행: 처음 가 보는 곳(앞서 30km 안에서 찍은 사진이 없는 곳) 사진이 20장 넘게 이어지면(하루라도) 새 폴더 하나
  *   어느 쪽이든 두 폴더가 비슷하게 맞으면 고르지 않음 (가장 많은 폴더가 둘째의 두 배는 넘어야 함)
@@ -133,20 +132,19 @@ object Learn {
         for (run in runs(home, SAME_DAY, NEAR_M)) same(run, SAME_DAY)?.let { (f, why) -> out += make(SAME, run, f, listOf(f), why, true); run.forEach { used += it.id } }
         for (trip in runs(away, GAP, TRIP_M)) same(trip, SAME_TRIP)?.let { (f, why) -> out += make(SAME, trip, f, listOf(f), why, true); trip.forEach { used += it.id } }
 
-        // ③ 곳 규칙: 가장 가까운 규칙 하나에, 한 달씩
+        // ③ 곳 규칙: 가장 가까운 규칙 하나에, 곳마다 한 묶음
         if (rules.isNotEmpty()) {
             val rg = Grid(0.015, 0.03, rules) { it.lat to it.lon }
-            val byRule = HashMap<Pair<Long, Int>, ArrayList<Spot>>()
+            val byRule = HashMap<Long, ArrayList<Spot>>()
             val ruleOf = rules.associateBy { it.id }
             val at = HashMap<Long, List<Placed>>()   // 규칙마다 그 곳 둘레의 규칙 폴더 사진
             for (s in gps) {
                 if (s.id in used) continue
                 val r = rg.near(s.lat, s.lon, RULE_M).minByOrNull { meters(s.lat, s.lon, it.lat, it.lon) } ?: continue
-                val d = LocalDate.ofEpochDay(dayOf(s.taken, tz))
-                byRule.getOrPut(r.id to d.year * 12 + d.monthValue) { ArrayList() } += s
+                byRule.getOrPut(r.id) { ArrayList() } += s
             }
             for ((k, set) in byRule) {
-                val r = ruleOf.getValue(k.first)
+                val r = ruleOf.getValue(k)
                 val dl = set.groupBy { dayOf(it.taken, tz) }.toSortedMap().map { (dk, ss) ->
                     var pick: String? = null; var note: String
                     if (r.folders.size == 1) { pick = r.folders[0]; note = "규칙" }
