@@ -774,7 +774,7 @@ static void HeldCards(const Overall& o, HeldCard c[3]) {
     }
 }
 static const int kHeldLinesMax = 3;
-static float HeldCardH(const HeldCard& c) { return 78.f + 17.f * (float)std::min<size_t>(c.lines.size(), kHeldLinesMax) + (c.lines.size() > kHeldLinesMax ? 17.f : 0.f); }
+static float HeldCardH(const HeldCard& c) { return 50.f + 17.f * (float)std::min<size_t>(c.lines.size(), kHeldLinesMax) + (c.lines.size() > kHeldLinesMax ? 17.f : 0.f); }
 static float HeldHeight(const Overall& o) {
     HeldCard c[3]; HeldCards(o, c);
     float h = 12 + 42 + 10;
@@ -801,9 +801,9 @@ static void DrawHeld(Rect r, const Overall& o) {
     // 카드
     struct Spec { const wchar_t* title; const wchar_t* right; const wchar_t* delL; const wchar_t* resL; const wchar_t* tag; };
     Spec sp[3] = {
-        {L"✓ 직접 지운 것", L"휴지통·#recycle 에 있음", L"반대쪽에서도 지우기", L"되살리기", L"권장: 지우기"},
-        {L"✓ 다른 곳으로 옮긴 것", L"새 자리에 같은 파일이 있음", L"옛 자리 지우기", L"되살리기", L"권장: 지우기"},
-        {L"? 원인을 모르는 것", L"휴지통·다른 자리에 없음", L"지워도 돼요", L"아니요, 되살리기", L"직접 지우셨나요? 모르면 되살리기"}};
+        {L"✓ 직접 지운 것", L"휴지통·#recycle 에 있음", L"지우기", L"되살리기", L"권장: 지우기"},
+        {L"✓ 옮긴 것", L"새 자리에 같은 파일이 있음", L"옛 자리 지우기", L"되살리기", L"권장: 옛 자리 지우기"},
+        {L"? 원인 모름", L"휴지통·다른 자리에 없음", L"지워도 돼요", L"되살리기", L"직접 지우셨나요? 모르면 되살리기 (권장)"}};
     for (int i = 0; i < 3; i++) {
         if (c[i].n <= 0) continue;
         bool unk = i == HK_UNK;
@@ -811,9 +811,23 @@ static void DrawHeld(Rect r, const Overall& o) {
         g_cv.Fill(cr, unk ? Hex(0x2EFFB86B) : col::White(0.06f), 10);
         if (unk) g_cv.Stroke(cr, Hex(0x66FFB86B), 10);
         Rect ci2 = cr.inset(12, 10);
-        g_cv.Text(sp[i].title + Fmt(L" · %lld개", c[i].n), {ci2.l, ci2.t, ci2.r, ci2.t + 20}, unk ? Hex(0xFFFFB86B) : Hex(0xFF9FE3B0), {13, DWRITE_FONT_WEIGHT_SEMI_BOLD});
-        g_cv.Text(sp[i].right, {ci2.l, ci2.t, ci2.r, ci2.t + 20}, col::Muted(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
-        float ly = ci2.t + 24;
+        // 첫 줄: 제목(왼쪽) + [지우기 | 되살리기](오른쪽). 누르면 고르기만 하고, 처리는 맨 아래 단추로
+        float w1 = BtnW(sp[i].delL, 0, 11.5f, 11), w2 = BtnW(sp[i].resL, 0, 11.5f, 11);
+        Rect seg{ci2.r - w1 - w2 - 6, ci2.t, ci2.r, ci2.t + 28};
+        g_cv.Text(sp[i].title + Fmt(L" · %lld개", c[i].n), {ci2.l, ci2.t, seg.l - 6, ci2.t + 28}, unk ? Hex(0xFFFFB86B) : Hex(0xFF9FE3B0), {13, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+        g_cv.Fill(seg, Hex(0x40000000), 8);
+        bool del = g_hcDel[i];
+        Rect a{seg.l + 3, seg.t + 3, seg.l + 3 + (unk ? w2 : w1), seg.b - 3}, b{a.r, seg.t + 3, seg.r - 3, seg.b - 3};   // 원인 모름은 '되살리기'를 앞에
+        Rect rDel = unk ? b : a, rRes = unk ? a : b;
+        int idDel = H_HCARD + i * 2, idRes = H_HCARD + i * 2 + 1;
+        g_cv.Fill(rDel, del ? Hex(0xFF3B6FD8) : (g_cv.hover == idDel ? col::White(0.1f) : col::White(0)), 6);
+        g_cv.Fill(rRes, !del ? Hex(0xFF3B6FD8) : (g_cv.hover == idRes ? col::White(0.1f) : col::White(0)), 6);
+        g_cv.Text(sp[i].delL, rDel, del ? col::White(1) : col::Sub(), {11.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
+        g_cv.Text(sp[i].resL, rRes, !del ? col::White(1) : col::Sub(), {11.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
+        std::wstring why = std::wstring(sp[i].right) + L" · " + sp[i].tag;
+        g_cv.AddHit(rDel, idDel, why + L"\n반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle — 나중에 되살릴 수 있음).");
+        g_cv.AddHit(rRes, idRes, why + L"\n지우지 않고, 사라진 쪽에 다시 만듭니다.");
+        float ly = ci2.t + 32;
         for (size_t k = 0; k < c[i].lines.size() && k < kHeldLinesMax; k++) {
             Rect lr{ci2.l, ly, ci2.r, ly + 17};
             int dk = k < c[i].lineDir.size() ? c[i].lineDir[k] : -1;
@@ -825,25 +839,7 @@ static void DrawHeld(Rect r, const Overall& o) {
             }
             ly += 17;
         }
-        if (c[i].lines.size() > kHeldLinesMax) { g_cv.Text(Fmt(L"외 %d곳 — [목록 보기]", (int)(c[i].lines.size() - kHeldLinesMax)), {ci2.l, ly, ci2.r, ly + 17}, col::Muted(), {11}); ly += 17; }
-        // [지우기 | 되살리기] — 고른 쪽이 파랗게. 누르면 고르기만 하고, 처리는 맨 아래 단추로
-        ly += 6;
-        float w1 = BtnW(sp[i].delL, 0, 11.5f, 12), w2 = BtnW(sp[i].resL, 0, 11.5f, 12);
-        Rect seg{ci2.l, ly, ci2.l + w1 + w2 + 6, ly + 30};
-        g_cv.Fill(seg, Hex(0x40000000), 8);
-        bool del = g_hcDel[i];
-        // 원인 모름은 '되살리기'를 앞에
-        Rect a{seg.l + 3, seg.t + 3, seg.l + 3 + (unk ? w2 : w1), seg.b - 3}, b{a.r, seg.t + 3, seg.r - 3, seg.b - 3};
-        Rect rDel = unk ? b : a, rRes = unk ? a : b;
-        int idDel = H_HCARD + i * 2, idRes = H_HCARD + i * 2 + 1;
-        g_cv.Fill(rDel, del ? Hex(0xFF3B6FD8) : (g_cv.hover == idDel ? col::White(0.1f) : col::White(0)), 6);
-        g_cv.Fill(rRes, !del ? Hex(0xFF3B6FD8) : (g_cv.hover == idRes ? col::White(0.1f) : col::White(0)), 6);
-        g_cv.Text(sp[i].delL, rDel, del ? col::White(1) : col::Sub(), {11.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-        g_cv.Text(sp[i].resL, rRes, !del ? col::White(1) : col::Sub(), {11.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-        std::wstring tipDel = unk ? L"이 파일들을 반대쪽에서도 지웁니다. PC는 휴지통, NAS는 #recycle 로 가서 나중에 되살릴 수 있습니다." : L"반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle — 되살릴 수 있음).";
-        g_cv.AddHit(rDel, idDel, tipDel);
-        g_cv.AddHit(rRes, idRes, L"지우지 않고, 사라진 쪽에 다시 만듭니다.");
-        g_cv.Text(sp[i].tag, {seg.r + 8, ly, ci2.r, ly + 30}, unk ? Hex(0xFFFFB86B) : Hex(0xFF9FE3B0), {11});
+        if (c[i].lines.size() > kHeldLinesMax) g_cv.Text(Fmt(L"외 %d곳 — [목록 보기]", (int)(c[i].lines.size() - kHeldLinesMax)), {ci2.l, ly, ci2.r, ly + 17}, col::Muted(), {11});
         y += HeldCardH(c[i]) + 8;
     }
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
@@ -1040,7 +1036,7 @@ static void DrawNowTab(Rect r, const Overall& o) {
     if (o.held == 0) { float nh = NowHeight(o); DrawNow({r.l, y, r.r, y + nh}, o); y += nh + 10; }
     if (o.held > 0) {
         Overall oh = o;   // 창에 들어가는 만큼만 묶음을 보여 줌 (나머지는 [목록 보기])
-        while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 70) oh.heldDirs.pop_back();
+        while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 40) oh.heldDirs.pop_back();
         float hh = HeldHeight(oh); DrawHeld({r.l, y, r.r, y + hh}, oh); y += hh + 10;
     }
     RefreshStuckView(o, false);
