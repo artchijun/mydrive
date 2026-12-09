@@ -45,6 +45,7 @@ class SortActivity : Activity() {
     private var pairs: List<Sort.Place> = emptyList()           // 곳↔폴더 짝 후보
     private var srv: Map<Long, Pair<String, Boolean>> = emptyMap()   // 사진 → 서버 자리
     private val opened = HashSet<String>()     // 펼친 날 (묶음+날)
+    private val fold = HashMap<String, Boolean>()   // 카드 접힘 (정하지 않았으면 카드가 많을 때 접음)
     private var camN = -1                     // 카메라 폴더 사진 수
     private var showSettings = false
     private var tab = 0                       // 0 옮길 사진 · 1 곳 짝 확인
@@ -199,7 +200,10 @@ class SortActivity : Activity() {
         }.apply { textSize = 16f; layoutParams = ui.lp().apply { bottomMargin = ui.dp(10) } }
         body.addView(card(*kids.toTypedArray()))
 
-        // 가운데: 묶음 카드
+        // 가운데: 묶음 카드 (많으면 접어 둠 — 제목을 누르면 펼침)
+        if (groups.size > 2) body.addView(ui.row(
+            ui.label("모두 펼치기", 13f, ui.accent).apply { setPadding(ui.dp(4), ui.dp(12), ui.dp(16), 0); setOnClickListener { groups.forEach { fold[it.key] = false }; build() } },
+            ui.label("모두 접기", 13f, ui.accent).apply { setPadding(ui.dp(4), ui.dp(12), ui.dp(4), 0); setOnClickListener { groups.forEach { fold[it.key] = true }; build() } }))
         for (g in groups) body.addView(groupCard(g))
         if (nSug > 0 && busy == null) {
             body.addView(ui.label(st.lastMsg, 12.5f, ui.sub).apply { setPadding(ui.dp(4), ui.dp(12), ui.dp(4), 0) })
@@ -274,42 +278,36 @@ class SortActivity : Activity() {
             Learn.RULE -> "「${g.title}」"
             else -> "「${g.title}」 폴더로"
         }
+        val folded = fold[g.key] ?: (groups.size > 2)          // 카드가 많으면 처음엔 접어 둠
         val kids = arrayListOf<View>(
-            ui.label("$name   ${n(c)}장", 16f, ui.text, bold = true).apply { setPadding(0, ui.dp(10), 0, 0) },
-            ui.label(span(g.from, g.to), 12.5f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) },
-            ui.label("근거: " + (if (g.kind == Learn.RULE && g.cands.size > 1) "곳 규칙: 이 곳(1.5km 안) 사진은 ${g.cands.size}개 폴더 가운데 하나로 — 날짜마다 고름" else g.why), 13f, if (g.sure) ui.accent else ui.text).apply { setPadding(0, ui.dp(6), 0, 0) })
-        // 지금 자리: 휴대폰 → 옮길 곳, 서버
-        // 옮기면: 폴더가 하나면 그 폴더, 날마다 고르는 카드면 고른 폴더별 날 수
-        val to = if (g.kind == Learn.RULE && g.cands.size > 1) {
-            val per = byDay(g.entries).groupingBy { it.second.first().dst }.eachCount()
-            per.entries.filter { it.key.isNotEmpty() }.sortedByDescending { it.value }.joinToString(" · ") { "${Learn.leaf(it.key)} ${it.value}일" }
-                .let { s -> val none = per[""] ?: 0; listOf(s, if (none > 0) "아직 안 고름 ${none}일" else "").filter { it.isNotEmpty() }.joinToString(" · ") }
-        } else "→ " + g.dst.trimEnd('/')
-        val sv = g.entries.mapNotNull { srv[it.id] }
-        val done = sv.count { it.second }
-        val path = sv.groupingBy { it.first.trimEnd('/') }.eachCount().maxByOrNull { it.value }?.key.orEmpty()
-        val srvLine = when {
-            done == 0 -> "서버   (백업 안 됨)"
-            done == c -> "서버   ${path.ifEmpty { "?" }} (백업됨)"
-            else -> "서버   ${path.ifEmpty { "?" }} (백업됨 ${n(done)}장 · 안 됨 ${n(c - done)}장)"
-        }
-        fun line(k: String, v: String, color: Int) = ui.row(ui.label(k, 12.5f, ui.sub).apply { layoutParams = LinearLayout.LayoutParams(ui.dp(52), -2) },
-            ui.label(v, 12.5f, color).apply { layoutParams = ui.lp(0, weight = 1f) }).apply { gravity = android.view.Gravity.TOP }
-        kids += ui.col(line("지금", "휴대폰 ${Learn.WATCH.trimEnd('/')}", ui.text), line("", srvLine, ui.text),
-            line("옮기면", to + if (done > 0) "  (서버 사본도 따라 옮김)" else "", ui.accent))
-            .apply { background = ui.round(ui.bg, 8); setPadding(ui.dp(10), ui.dp(6), ui.dp(10), ui.dp(6)); layoutParams = ui.lp(top = 8) }
+            ui.row(ui.label((if (folded) "▸ " else "▾ ") + "$name   ${n(c)}장", 16f, ui.text, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) })
+                .apply { setPadding(0, ui.dp(10), 0, 0); background = ui.press(null); setOnClickListener { fold[g.key] = !folded; build() } },
+            ui.label(span(g.from, g.to), 12.5f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) })
+        // 옮길 곳 한 줄: 폴더가 하나면 그 폴더, 날마다 고르는 카드면 고른 날·안 고른 날 수
         val ds = byDay(g.entries).let { if (g.kind == Learn.RULE) it.reversed() else it }   // 곳 카드는 오래 걸치므로 새 날부터
-        if (g.kind == Learn.RULE && g.cands.size > 1) {
-            // 모두 한 폴더로: 누르면 이 카드의 모든 날을 그 폴더로 (날마다 다시 바꿀 수 있음)
-            val all = g.entries.map { it.dst }.toSet().singleOrNull().orEmpty()
-            kids += ui.label("모든 날을 한 폴더로 (아래에서 날마다 바꿀 수 있음)", 12.5f, ui.sub).apply { setPadding(0, ui.dp(10), 0, 0) }
-            kids += chipRows(g, all, g.entries.map { it.id })
+        val choose = g.kind == Learn.RULE && g.cands.size > 1
+        val to = if (choose) {
+            val none = ds.count { it.second.first().dst.isEmpty() }
+            "날마다 고른 폴더로 — 고른 날 ${n(ds.size - none)}일" + if (none > 0) " · 안 고른 날 ${n(none)}일 (그대로 둠)" else ""
+        } else Learn.leaf(g.dst) + " 폴더로"
+        kids += ui.label("카메라 폴더 → $to", 13f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0) }
+        if (folded) {
+            kids += preview(g.entries.take(4).map { it.id }).apply { setOnClickListener { fold[g.key] = false; build() } }
+        } else {
+            kids += ui.label("근거: " + (if (choose) "곳 규칙: 이 곳(1.5km 안) 사진은 ${g.cands.size}개 폴더 가운데 하나로 — 날짜마다 고름" else g.why), 13f, if (g.sure) ui.accent else ui.text)
+                .apply { setPadding(0, ui.dp(6), 0, 0) }
+            if (choose && ds.size > 1) {
+                // 모두 한 폴더로: 누르면 이 카드의 모든 날을 그 폴더로 (날마다 다시 바꿀 수 있음)
+                val all = g.entries.map { it.dst }.toSet().singleOrNull().orEmpty()
+                kids += ui.label("모든 날을 한 폴더로 (아래에서 날마다 바꿀 수 있음)", 12.5f, ui.sub).apply { setPadding(0, ui.dp(10), 0, 0) }
+                kids += chipRows(g, all, g.entries.map { it.id })
+            }
+            val more = g.key + "#days"
+            val shown = if (ds.size > 10 && more !in opened) ds.take(10) else ds
+            for ((label, l) in shown) kids += daySection(g, label, l)
+            if (ds.size > 10) kids += ui.label(if (more in opened) "날 접기 ▲" else "날 ${n(ds.size - 10)}일 더 보기 ▼", 13f, ui.accent).apply {
+                setPadding(0, ui.dp(10), 0, 0); setOnClickListener { if (!opened.remove(more)) opened += more; build() } }
         }
-        val more = g.key + "#days"
-        val shown = if (ds.size > 10 && more !in opened) ds.take(10) else ds
-        for ((label, l) in shown) kids += daySection(g, label, l)
-        if (ds.size > 10) kids += ui.label(if (more in opened) "날 접기 ▲" else "날 ${n(ds.size - 10)}일 더 보기 ▼", 13f, ui.accent).apply {
-            setPadding(0, ui.dp(10), 0, 0); setOnClickListener { if (!opened.remove(more)) opened += more; build() } }
         val picked = g.entries.count { it.dst.isNotEmpty() }
         kids += when (g.kind) {
             Learn.RULE -> ui.row(small(if (picked == 0) "폴더를 고르세요" else if (picked == c) "고른 대로 옮기기" else "고른 ${n(picked)}장 옮기기", true) { moveGroup(g) }.apply { layoutParams = ui.lp(0, weight = 2f) },
@@ -328,28 +326,36 @@ class SortActivity : Activity() {
         l.groupBy { if (it.taken > 0) dayKey.format(Date(it.taken)) else "" }.entries.sortedBy { it.key }.map { (k, v) -> (if (k.isEmpty()) "날짜 모름" else dayFmt.format(Date(v.first().taken))) to v }
 
     /**
-     * 하루치: 머리줄(날짜 · 장수 · 도시 [빼기]), 곳 규칙이면 폴더 단추, 사진 한 줄(4장 — 넘으면 넷째 칸에 +N, 누르면 그날 전체).
+     * 하루치를 상자 하나로: 왼쪽 띠(고른 날 파랑 · 안 고른 날 회색), 머리줄(날짜 · 장수 · 도시, 옮길 곳 표시, [빼기]),
+     * 사진 한 줄(4장 — 넘으면 넷째 칸에 +N, 누르면 그날 전체), 곳 규칙이면 폴더 단추(많으면 옆으로 밀기).
      * 사진의 ✕ 는 그 사진만 빼기, 사진을 누르면 크게 보기.
      */
     private fun daySection(g: Sort.Group, label: String, l: List<Sort.Entry>): View {
         val key = g.key + label
         val open = key in opened
-        val col = ui.col().apply { setPadding(0, ui.dp(10), 0, 0) }
+        val col = ui.col().apply { setPadding(ui.dp(10), ui.dp(8), ui.dp(10), ui.dp(10)) }
         val tag = if (g.kind == Learn.TRIP) l.firstOrNull { it.tag.isNotEmpty() }?.tag.orEmpty() else ""
-        col.addView(ui.row(
-            ui.label("$label · ${n(l.size)}장" + (if (tag.isNotEmpty()) " · $tag" else "") +
-                (if (g.kind == Learn.RULE && g.cands.size > 1) "  → " + l.first().dst.let { if (it.isEmpty()) "아직 안 고름" else Learn.leaf(it) } else ""), 14f, ui.text, bold = true).apply {
-                layoutParams = ui.lp(0, weight = 1f); setOnClickListener { if (!opened.remove(key)) opened += key; build() } },
-            small("빼기") { Sort.dismiss(this, l.map { it.id }); toast("$label ${n(l.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() }
-                .apply { layoutParams = LinearLayout.LayoutParams(ui.dp(64), -2) }))
-        if (g.kind == Learn.RULE) {
-            val cur = l.first().dst
-            col.addView(chipRows(g, cur, l.map { it.id }))
+        val choose = g.kind == Learn.RULE && g.cands.size > 1
+        val cur = l.first().dst
+        val picked = !choose || cur.isNotEmpty()
+        val head = ui.row(ui.label("$label · ${n(l.size)}장" + (if (tag.isNotEmpty()) " · $tag" else ""), 14f, ui.text, bold = true).apply {
+            setOnClickListener { if (!opened.remove(key)) opened += key; build() } })
+        if (choose) {
+            head.addView(TextView(this).apply {
+                text = if (picked) "→ " + Learn.leaf(cur) else "아직 안 고름"; textSize = 12.5f; maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END
+                setTextColor(if (picked) 0xFF111111.toInt() else ui.sub); if (picked) paint.isFakeBoldText = true
+                background = ui.round(if (picked) ui.accent else ui.line, 10); setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2))
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { leftMargin = ui.dp(6) }
+            })
             val note = l.first().tag
-            if (note.isNotEmpty() && note != "규칙") col.addView(ui.label(if (cur.isEmpty()) "근거 없음 — 폴더를 골라 주세요" else if (note == "고르세요") "직접 고름" else "미리 고름: $note", 12f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) })
+            if (picked && note.isNotEmpty() && note != "규칙" && note != "고르세요") head.addView(ui.label("미리 고름", 11f, ui.sub).apply { setPadding(ui.dp(6), 0, 0, 0) })
         }
+        head.addView(View(this).apply { layoutParams = ui.lp(0, weight = 1f) })
+        head.addView(small("빼기") { Sort.dismiss(this, l.map { it.id }); toast("$label ${n(l.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() }
+            .apply { layoutParams = LinearLayout.LayoutParams(ui.dp(60), -2) })
+        col.addView(head)
         val gap = ui.dp(5)
-        val size = (resources.displayMetrics.widthPixels - ui.dp(64) - gap * 3) / 4
+        val size = (resources.displayMetrics.widthPixels - ui.dp(64 + 24) - gap * 3) / 4
         val show = if (open || l.size <= 4) l else l.take(4)
         for (rowE in show.chunked(4)) {
             val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
@@ -370,28 +376,33 @@ class SortActivity : Activity() {
                 }, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), android.view.Gravity.TOP or android.view.Gravity.END).apply { topMargin = ui.dp(3); rightMargin = ui.dp(3) })
                 r.addView(cell)
             }
-            col.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = gap })
+            col.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) })
         }
         if (open && l.size > 4) col.addView(ui.label("접기 ▲", 12.5f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0); setOnClickListener { opened.remove(key); build() } })
-        return col
+        if (g.kind == Learn.RULE) col.addView(chipRows(g, cur, l.map { it.id }).apply { setPadding(0, ui.dp(4), 0, 0) })
+        // 상자: 왼쪽 띠 + 내용
+        return LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; background = ui.round(ui.bg, 10); clipToOutline = true
+            addView(View(this@SortActivity).apply { setBackgroundColor(if (picked) ui.accent else ui.line) }, LinearLayout.LayoutParams(ui.dp(4), -1))
+            addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+            layoutParams = ui.lp(top = 10)
+        }
     }
 
-    /** 폴더 단추들 (4개씩 줄) + [＋]: 누르면 그 사진들(ids)을 그 폴더로 고름, 다시 누르면 풂 */
+    /** 폴더 단추들 + [＋]: 누르면 그 사진들(ids)을 그 폴더로 고름, 다시 누르면 풂. 4개가 넘으면 한 줄로 두고 옆으로 밀어 봄 */
     private fun chipRows(g: Sort.Group, cur: String, ids: List<Long>): View {
-        val col = ui.col()
         val items = g.cands.map { it as String? } + null
-        for (part in items.chunked(4)) {
-            val row = ui.row().apply { setPadding(0, ui.dp(4), 0, 0) }
-            part.forEachIndexed { i, f ->
-                val b = if (f == null) small("＋") { addFolder(g, ids) }
-                        else small((if (f == cur) "✓ " else "") + Learn.leaf(f), f == cur) { Sort.pickDay(this, ids, if (f == cur) "" else f); reload() }
-                            .apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
-                row.addView(b.apply { layoutParams = ui.lp(0, weight = 1f).apply { if (i > 0) leftMargin = ui.dp(6) } })
-            }
-            for (k in part.size until 4) row.addView(View(this).apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
-            col.addView(row)
+        val wide = items.size > 4
+        val row = ui.row().apply { setPadding(0, ui.dp(4), 0, 0) }
+        items.forEachIndexed { i, f ->
+            val b = if (f == null) small("＋") { addFolder(g, ids) }
+                    else small((if (f == cur) "✓ " else "") + Learn.leaf(f), f == cur) { Sort.pickDay(this, ids, if (f == cur) "" else f); reload() }
+                        .apply { maxLines = 1; ellipsize = android.text.TextUtils.TruncateAt.END }
+            if (wide) { b.minWidth = ui.dp(if (f == null) 52 else 84); b.setPadding(ui.dp(12), ui.dp(9), ui.dp(12), ui.dp(9)) }
+            row.addView(b.apply { layoutParams = (if (wide) LinearLayout.LayoutParams(-2, -2) else ui.lp(0, weight = 1f)).apply { if (i > 0) leftMargin = ui.dp(6) } })
         }
-        return col
+        if (!wide) for (k in items.size until 4) row.addView(View(this).apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(6) } })
+        return if (!wide) row else android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(row) }
     }
 
     /** [＋]: 있는 폴더를 고르거나 새 폴더를 만들어 이 사진들을 그리로. '이 곳 규칙에도 넣기'면 다음에도 단추로 */
