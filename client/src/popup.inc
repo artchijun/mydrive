@@ -777,11 +777,11 @@ static const int kHeldLinesMax = 3;
 static float HeldCardH(const HeldCard& c) { return 78.f + 17.f * (float)std::min<size_t>(c.lines.size(), kHeldLinesMax) + (c.lines.size() > kHeldLinesMax ? 17.f : 0.f); }
 static float HeldHeight(const Overall& o) {
     HeldCard c[3]; HeldCards(o, c);
-    float h = 12 + 42 + 10 + 44 + 10;
+    float h = 12 + 42 + 10;
     for (int i = 0; i < 3; i++) if (c[i].n > 0) h += HeldCardH(c[i]) + 8;
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     if (o.held > shown) h += 20;
-    return h + 70 + 12;
+    return h + 40 + 12;
 }
 static int64_t g_heldShownN = 0;   // 카드에 보인 개수 (나머지는 처리 뒤 다시 보임)
 static void DrawHeld(Rect r, const Overall& o) {
@@ -798,21 +798,6 @@ static void DrawHeld(Rect r, const Overall& o) {
     g_cv.Text(std::wstring(L"한꺼번에 사라져서 멈춰 두었습니다") + (o.heldSince ? L" · " + WhenAgo(o.heldSince) : L"") + L" · 다른 동기화는 계속됩니다",
               {in.l, y + 24, in.r, y + 42}, col::Sub(), {11.5f});
     y += 42 + 10;
-    // 원인별 개수 칸
-    {
-        const wchar_t* nm[3] = {L"직접 지움", L"옮김", L"원인 모름"};
-        int cnt = 0; for (int i = 0; i < 3; i++) if (c[i].n > 0) cnt++;
-        float w = (in.w() - 6.f * (cnt - 1)) / std::max(1, cnt), x = in.l;
-        for (int i = 0; i < 3; i++) {
-            if (c[i].n <= 0) continue;
-            bool unk = i == HK_UNK; Color fg = unk ? Hex(0xFFFFB86B) : Hex(0xFF9FE3B0);
-            g_cv.Fill({x, y, x + w, y + 44}, unk ? Hex(0x33FFB86B) : Hex(0x2638D39F), 8);
-            g_cv.Text(Fmt(L"%lld", c[i].n), {x, y + 3, x + w, y + 24}, fg, {15, DWRITE_FONT_WEIGHT_SEMI_BOLD, ui::Center});
-            g_cv.Text(nm[i], {x, y + 23, x + w, y + 40}, fg, {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-            x += w + 6;
-        }
-        y += 44 + 10;
-    }
     // 카드
     struct Spec { const wchar_t* title; const wchar_t* right; const wchar_t* delL; const wchar_t* resL; const wchar_t* tag; };
     Spec sp[3] = {
@@ -870,13 +855,12 @@ static void DrawHeld(Rect r, const Overall& o) {
     std::wstring go = L"이대로 처리";
     if (nd) go += Fmt(L" · 지움 %lld", nd);
     if (nr) go += Fmt(L" · 되살림 %lld", nr);
-    Rect gr{in.l, y + 4, in.r, y + 42};
+    float wl = BtnW(L"목록 보기", 0xE8FD, 11.5f, 10);
+    Btn(H_HELDLIST, {in.l, y + 2, in.l + wl, y + 38}, L"목록 보기", 0xE8FD, L"지워지려는 파일·폴더 목록을 메모장으로 엽니다.", 0, 11.5f);
+    Rect gr{in.l + wl + 8, y + 2, in.r, y + 38};
     g_cv.Fill(gr, g_cv.hover == H_HAPPLY ? Hex(0xFF4A7FE8) : Hex(0xFF3B6FD8), 9);
     g_cv.Text(go, gr, col::White(1), {13.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, ui::Center});
-    g_cv.AddHit(gr, H_HAPPLY, L"위 카드에서 고른 대로 한 번에 처리합니다. 지운 것은 PC 휴지통·NAS #recycle 에서 되살릴 수 있습니다.");
-    float wl = BtnW(L"목록 보기", 0xE8FD, 11, 9);
-    Btn(H_HELDLIST, {in.l, y + 48, in.l + wl, y + 70}, L"목록 보기", 0xE8FD, L"지워지려는 파일·폴더 목록을 메모장으로 엽니다.", 1, 11);
-    g_cv.Text(L"지운 것은 휴지통·#recycle 에서 되살릴 수 있음", {in.l + wl + 8, y + 48, in.r, y + 70}, col::Muted(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
+    g_cv.AddHit(gr, H_HAPPLY, L"위 카드에서 고른 대로 한 번에 처리합니다.\n지운 것은 PC 휴지통·NAS #recycle 에서 되살릴 수 있습니다.");
 }
 
 // 최근 작업 목록 (오른쪽에 시각, 마우스를 올리면 복사 버튼)
