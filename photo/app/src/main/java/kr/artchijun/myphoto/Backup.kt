@@ -52,6 +52,8 @@ object Backup {
         /** 올릴 휴대폰 폴더들: "DCIM/Camera/" = 그 폴더와 아래 하위 폴더 전부, "=DCIM/" = 그 폴더에 바로 있는 파일만, "=" = 맨 위 파일 */
         var buckets: Set<String> get() = pf.str("bk_buckets", "DCIM/Camera/").split('\n').filter { it.isNotEmpty() }.toSet()
             set(v) = pf.putStr("bk_buckets", v.joinToString("\n"))
+        /** 휴대폰에서 사진을 다른 폴더로 옮기면 서버에 올라가 있던 사진도 같은 폴더로 옮김 (기기 폴더 아래에 있는 것만) */
+        var followMoves: Boolean get() = pf.bool("bk_follow", true); set(v) = pf.putBool("bk_follow", v)
         var wifiOnly: Boolean get() = pf.bool("bk_wifi", true); set(v) = pf.putBool("bk_wifi", v)
         var chargingOnly: Boolean get() = pf.bool("bk_charge", false); set(v) = pf.putBool("bk_charge", v)
         var videos: Boolean get() = pf.bool("bk_video", true); set(v) = pf.putBool("bk_video", v)
@@ -76,13 +78,13 @@ object Backup {
     }
 
     // ---------- DB ----------
-    class Db(ctx: Context) : SQLiteOpenHelper(ctx, "backup.db", null, 3) {
+    class Db(ctx: Context) : SQLiteOpenHelper(ctx, "backup.db", null, 4) {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("""CREATE TABLE media(id INTEGER PRIMARY KEY, video INTEGER, rel TEXT, name TEXT, size INTEGER, mtime INTEGER, taken INTEGER,
                 state INTEGER DEFAULT 0, tries INTEGER DEFAULT 0, err TEXT, at INTEGER DEFAULT 0)""")
             db.execSQL("CREATE INDEX media_state ON media(state, taken)")
             db.execSQL("CREATE TABLE log(t INTEGER, msg TEXT)")
-            onUpgrade(db, 1, 3)
+            onUpgrade(db, 1, 4)
         }
         // 2: 서버에서 확인한 자리 (공간 확보가 씀) — srv_folder: 공유 공간 폴더 번호, srv_at: 서버에 있음을 확인한 때
         override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
@@ -92,6 +94,8 @@ object Backup {
             }
             // 3: 어떻게 끝났는지 (how: 1 올림 · 2 이미 있어 건너뜀) 와 서버 경로 — 백업 기록 화면이 보여 줌
             if (o < 3) { db.execSQL("ALTER TABLE media ADD COLUMN how INTEGER DEFAULT 0"); db.execSQL("ALTER TABLE media ADD COLUMN srv_path TEXT") }
+            // 4: 휴대폰에서 다른 폴더로 옮긴 사진 — 서버의 사진도 같은 폴더로 따라 옮길 것 (follow: 0 아님 · 1~3 해 본 횟수)
+            if (o < 4) db.execSQL("ALTER TABLE media ADD COLUMN follow INTEGER DEFAULT 0")
         }
     }
     @Volatile private var db: Db? = null
@@ -175,7 +179,7 @@ object Backup {
                         val cur = d.rawQuery("SELECT size, mtime, rel FROM media WHERE id=?", arrayOf(key.toString())).use { r -> if (r.moveToFirst()) { curRel = r.getString(2); r.getLong(0) to r.getLong(1) } else null }
                         // 휴대폰 안에서 다른 폴더로 옮긴 사진(자동 정리 등): 자리만 고쳐 적음 — 아직 안 올렸으면 새 자리의 폴더로 올라감
                         val rel = c.getString(1) ?: ""
-                        if (cur != null && curRel != rel) d.update("media", ContentValues().apply { put("rel", rel) }, "id=?", arrayOf(key.toString()))
+                        if (cur != null && curRel != rel) d.update("media", ContentValues().apply { put("rel", rel); put("follow", 1) }, "id=?", arrayOf(key.toString()))
                         if (cur == null) {
                             d.insert("media", null, ContentValues().apply {
                                 put("id", key); put("video", video); put("rel", c.getString(1) ?: ""); put("name", c.getString(2) ?: "$id")
@@ -268,6 +272,7 @@ object Backup {
             outer@ while (true) {
                 if (!first) log(ctx, "백업 규칙이 바뀌어 올릴 것을 다시 셈")
                 scan(ctx)
+                try { follow(ctx, ph, ns, d, st, halt) } catch (e: Exception) { log(ctx, "서버에서 따라 옮기지 못함: ${e.message ?: e.javaClass.simpleName}") }
                 val rows = d.rawQuery("SELECT id, video, rel, name, size, mtime, taken, tries FROM media WHERE state=0 OR (state=2 AND tries<$MAX_TRIES) ORDER BY taken DESC", null).use { c ->
                     List(c.count) { c.moveToNext(); Row(c.getLong(0), c.getInt(1) == 1, c.getString(2), c.getString(3), c.getLong(4), c.getLong(5), c.getLong(6), c.getInt(7)) } }
                 if (rows.isEmpty()) { st.lastMsg = "모두 백업됨"; st.lastOk = System.currentTimeMillis(); if (!first) log(ctx, st.lastMsg); return true }
@@ -398,6 +403,78 @@ object Backup {
             catch (e: Exception) { log(ctx, "서버 전체 목록을 읽지 못함: ${e.message}") }
         }
         current = null
+    }
+
+    /**
+     * 따라 옮기기: 휴대폰에서 다른 폴더로 옮긴 사진이 서버에 이미 올라가 있으면, 서버에서도 같은 폴더로 옮김 (다시 올리지 않음).
+     *   - 기기 폴더("/<기기 폴더>/…") 아래에 있는 사진만 옮김. 서버의 다른 곳(직접 정리해 둔 폴더)에 있는 것은 건드리지 않음
+     *   - 옮긴 뒤 그 폴더에 같은 이름·크기가 실제로 있는지 확인하고 나서야 기록을 고침. 세 번 해도 안 되면 그만둠 (서버 사진은 원래 자리에 그대로)
+     */
+    private fun follow(ctx: Context, ph: Photos, ns: String, d: SQLiteDatabase, st: Settings, halt: () -> Boolean) {
+        class F(val key: Long, val video: Boolean, val rel: String, val name: String, val size: Long, val taken: Long, val tries: Int)
+        val rows = d.rawQuery("SELECT id, video, rel, name, size, taken, follow FROM media WHERE follow>0", null).use { c ->
+            List(c.count) { c.moveToNext(); F(c.getLong(0), c.getInt(1) == 1, c.getString(2) ?: "", c.getString(3) ?: "", c.getLong(4), c.getLong(5), c.getInt(6)) } }
+        if (rows.isEmpty()) return
+        fun clear(key: Long) = d.execSQL("UPDATE media SET follow=0 WHERE id=$key")
+        if (!st.followMoves || st.root.isEmpty()) { rows.forEach { clear(it.key) }; return }
+        serverLists(ctx, halt)
+        if (halt()) return
+        val root = "/" + st.root + "/"
+        class Job(val f: F, val srvId: Long, val from: Long)
+        val jobs = HashMap<String, ArrayList<Job>>()   // 옮길 서버 폴더 경로 → 사진들
+        val idsIn = HashMap<Long, HashMap<String, Long>>()   // 서버 폴더 → (이름 → 서버 번호)
+        fun ids(folder: Long) = idsIn.getOrPut(folder) {
+            val m = HashMap<String, Long>(); var off = 0
+            while (true) {
+                val a = ph.syno.call("$ns.Browse.Item", "list", 4, mapOf("offset" to off, "limit" to 5000, "folder_id" to folder)).optJSONArray("list") ?: break
+                for (i in 0 until a.length()) { val o = a.getJSONObject(i); m[o.optString("filename").lowercase()] = o.optLong("id") }
+                if (a.length() < 5000) break
+                off += 5000
+            }
+            m
+        }
+        for (f in rows) {
+            val p1 = Library.Phone(f.key, f.video, f.rel, f.name, f.size, f.taken)
+            val m = Library.matchOnServer(ctx, p1, Library.BACKUP)
+            if (m == null) { clear(f.key); continue }                      // 서버에 아직 없음 → 올릴 때 새 폴더로 올라감
+            val want = target(st, f.rel, f.taken)
+            val cur = Library.folderPath(ctx, m.server.folderId)
+            if (cur == want || !(cur + "/").startsWith(root)) { clear(f.key); continue }   // 이미 그 자리 · 기기 폴더 밖
+            val srvId = if (m.server.id > 0) m.server.id else ids(m.server.folderId)[m.server.name.lowercase()]
+            if (srvId == null) { clear(f.key); continue }
+            jobs.getOrPut(want) { ArrayList() } += Job(f, srvId, m.server.folderId)
+        }
+        for ((path, list) in jobs) {
+            if (halt()) return
+            current = Progress(0, 0, "서버에서도 옮기는 중: ${path.substringAfterLast('/')}", 0, 0)
+            try {
+                val fid = ph.folderByPath(ns, path, true)!!
+                for (part in list.chunked(200)) {
+                    val t = ph.syno.call("$ns.BackgroundTask.File", "move", 1, mapOf("item_id" to part.map { it.srvId }, "folder_id" to emptyList<Long>(), "target_folder_id" to fid, "action" to "skip"))
+                    val tid = t.optJSONObject("task_info")?.optLong("id") ?: 0
+                    // 서버가 뒤에서 옮김 → 끝날 때까지 잠깐 기다림 (상태를 못 읽어도 아래에서 실제로 옮겨졌는지 확인함)
+                    for (i in 0 until 60) {
+                        Thread.sleep(1000)
+                        val stt = try { ph.syno.call("SYNO.Foto.BackgroundTask.Info", "get_status", 1, mapOf("id" to listOf(tid))).optJSONArray("list")?.optJSONObject(0)?.optString("status") } catch (e: Exception) { null }
+                        if (stt == null && i >= 4) break
+                        if (stt == "done") break
+                    }
+                }
+                val now = listNames(ph, ns, fid)
+                var ok = 0
+                for (j in list) {
+                    if (now[j.f.name.lowercase()] == j.f.size) {
+                        d.update("media", ContentValues().apply { put("srv_folder", fid); put("srv_path", path); put("srv_at", System.currentTimeMillis()); put("follow", 0) }, "id=?", arrayOf(j.f.key.toString()))
+                        Library.moved(ctx, j.srvId, j.from, j.f.name, fid); ok++
+                    } else d.execSQL("UPDATE media SET follow=" + (if (j.f.tries >= 3) 0 else j.f.tries + 1) + " WHERE id=${j.f.key}")
+                }
+                log(ctx, "서버에서도 옮김: ${path} ← ${ok}장" + (if (ok < list.size) " (못 옮김 ${list.size - ok}장 — 서버에는 원래 자리에 그대로)" else ""))
+            } catch (e: Exception) {
+                for (j in list) d.execSQL("UPDATE media SET follow=" + (if (j.f.tries >= 3) 0 else j.f.tries + 1) + " WHERE id=${j.f.key}")
+                log(ctx, "서버에서 옮기지 못함: $path — ${e.message ?: e.javaClass.simpleName} (서버에는 원래 자리에 그대로)")
+                if (e is IOException) return
+            }
+        }
     }
 
     private fun listNames(ph: Photos, ns: String, folderId: Long): HashMap<String, Long> {

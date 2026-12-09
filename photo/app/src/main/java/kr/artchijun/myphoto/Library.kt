@@ -196,6 +196,14 @@ object Library {
         }
     }
 
+    /** 서버에서 사진을 다른 폴더로 옮겼음 → 적어 둔 목록의 폴더도 고침 (번호를 모르던 것은 그 폴더의 같은 이름으로) */
+    fun moved(ctx: Context, id: Long, from: Long, name: String, to: Long) {
+        for (t in listOf("srv", "srvb")) {
+            db(ctx).execSQL("UPDATE $t SET folder=$to WHERE id=$id")
+            db(ctx).execSQL("UPDATE $t SET folder=$to WHERE folder=$from AND id<0 AND name=?", arrayOf(name))
+        }
+    }
+
     fun serverItem(ctx: Context, id: Long, scope: Int = ALL): Item? = db(ctx).rawQuery("SELECT id,name,size,time,folder,type,ck,unit,w,h FROM ${table(scope)} WHERE id=?", arrayOf(id.toString())).use { c ->
         if (!c.moveToFirst()) null else Item(c.getLong(0), c.getString(1), c.getLong(2), c.getLong(3), c.getString(5), c.getLong(4), c.getString(6), c.getLong(7), c.getInt(8), c.getInt(9), 1, false)
     }

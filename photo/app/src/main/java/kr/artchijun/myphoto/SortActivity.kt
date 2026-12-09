@@ -195,6 +195,8 @@ class SortActivity : Activity() {
             item("얼마나 닮아야 제안할지", levels[st.level] + " — 닮은 폴더가 없으면 카메라 폴더에 그대로 둡니다") {
                 AlertDialog.Builder(this).setTitle("얼마나 닮아야 제안할지").setSingleChoiceItems(levels, st.level) { d, i -> st.level = i; d.dismiss(); build() }.show()
             },
+            Backup.Settings(this).let { bk -> item("서버에서도 따라 옮기기: " + if (bk.followMoves) "켜짐 (기본)" else "꺼짐",
+                "휴대폰에서 사진을 다른 폴더로 옮기면, 이미 백업된 서버의 사진도 같은 폴더로 옮깁니다 (다시 올리지 않음, 기기 폴더 아래 것만). 갤러리에서 직접 옮긴 사진에도 적용되고, 다음 백업 때 맞춥니다 — 누르면 바꿈") { bk.followMoves = !bk.followMoves; build() } },
             item("미리 보기", "카메라 폴더의 최근 사진 20장을 옮기지 않고, 어느 폴더로 짐작하는지와 점수를 보여 줍니다 (켜기 전에 얼마나 맞는지 보기)") { preview() },
         ))
 
