@@ -1208,6 +1208,7 @@ bool Engine::RunPass() {
         for (auto& [rel, pc] : gr)
             for (auto& it : items) {
                 if (it.a != (pc ? DelR : DelL) || !inGrp(it.p, rel)) continue;
+                if (pc ? allowDelR_.count(it.p) : allowDel_.count(it.p)) continue;   // 이미 지우기로 정한 것(옮긴 것으로 처리 등)은 되살리지 않음
                 base_.erase(it.p); dirty_ = true; nr++;
                 if (it.a == DelR) { auto ri = remote_.find(it.p); it.a = (ri != remote_.end() && ri->second.d) ? MkL : Down; }
                 else { auto li = local_.find(it.p); it.a = (li != local_.end() && li->second.d) ? MkR : Up; }
