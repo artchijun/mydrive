@@ -41,7 +41,7 @@ class MainActivity : Activity() {
     /** 탭마다 화면 쌓기 (폴더 → 하위 폴더 → 사진) */
     private val stacks = Array(5) { ArrayList<Pair<String, View>>() }
     private val ns = Photos.TEAM
-    private val tabs = listOf("image" to "사진", "folder" to "폴더", "person" to "인물", "place" to "장소", "tag" to "분류", "backup" to "백업")
+    private val tabs = listOf("image" to "사진", "folder" to "폴더", "person" to "인물", "place" to "장소", "tag" to "정리", "backup" to "백업")
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -53,7 +53,6 @@ class MainActivity : Activity() {
         topBar = ui.row(
             ui.iconBtn(Glyph("back", ui.text), "뒤로") { back() }.apply { visibility = View.GONE; tag = "back" },
             title.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(12) } },
-            ui.iconBtn(Glyph("tag", ui.text), "사진 정리") { startActivity(Intent(this, SortActivity::class.java)) },
             ui.iconBtn(Glyph("refresh", ui.text), "새로 고침") { refresh() },
             ui.iconBtn(Glyph("more", ui.text), "메뉴") {}.also { b -> b.setOnClickListener { menu(b) } },
         ).apply { setBackgroundColor(ui.panel); setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4)); minimumHeight = ui.dp(56) }
@@ -102,6 +101,7 @@ class MainActivity : Activity() {
     // ---------- 탭·화면 쌓기 ----------
     private fun select(i: Int) {
         if (i == 5) { startActivity(Intent(this, BackupActivity::class.java)); return }
+        if (i == 4) { startActivity(Intent(this, SortActivity::class.java)); return }   // 정리: 아래 줄에서 한 번에 (카메라 사진을 내 폴더로 나눠 담기)
         tab = i
         for (k in 0 until tabBar.childCount) {
             val c = tabBar.getChildAt(k) as LinearLayout
@@ -143,10 +143,11 @@ class MainActivity : Activity() {
         val pm = android.widget.PopupMenu(this, anchor)
         pm.menu.add(0, 1, 0, "공간 확보 (백업된 사진을 휴대폰에서 지우기)")
         pm.menu.add(0, 2, 1, "중복 정리 (서버)")
-        pm.menu.add(0, 4, 2, "사진 정리 (카메라 사진을 내 폴더로 나눠 담기)")
+        pm.menu.add(0, 4, 2, "종류별로 보기 (문서·음식·풍경 … 서버 사진)")
         pm.menu.add(0, 3, 3, "설정")
         pm.setOnMenuItemClickListener { mi ->
-            startActivity(Intent(this, when (mi.itemId) { 1 -> FreeUpActivity::class.java; 2 -> DupActivity::class.java; 4 -> SortActivity::class.java; else -> SettingsActivity::class.java })); true
+            if (mi.itemId == 4) { if (tab < 5) push("종류별" to classifyPage()) }
+            else startActivity(Intent(this, when (mi.itemId) { 1 -> FreeUpActivity::class.java; 2 -> DupActivity::class.java; else -> SettingsActivity::class.java })); true
         }
         pm.show()
     }
@@ -465,7 +466,7 @@ class MainActivity : Activity() {
         val sortRow = ui.col(ui.button(if (nSug > 0) "사진 정리  ·  제안 ${"%,d".format(nSug)}장" else "사진 정리", primary = true) { startActivity(Intent(this@MainActivity, SortActivity::class.java)) },
             ui.label("카메라 폴더에 쌓인 사진을 내가 만든 폴더로 나눠 담습니다" + if (sortOn) " · 새로 찍는 사진 자동 살펴보기 켜짐" else "", 12.5f, ui.sub).apply { setPadding(0, ui.dp(6), 0, 0) })
             .apply { setPadding(ui.dp(16), ui.dp(4), ui.dp(16), ui.dp(10)); setBackgroundColor(ui.bg) }
-        return ui.col(bar, sortRow, holder.apply { layoutParams = ui.lp(h = 0, weight = 1f) })
+        return ui.col(bar, holder.apply { layoutParams = ui.lp(h = 0, weight = 1f) })
     }
 
     private fun personPage(): View = groupPage({ ph.persons(ns) }, true) { g -> push(g.name.ifEmpty { "이름 없음" } to timelineFor(mapOf("person_id" to g.id))) }
