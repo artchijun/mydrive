@@ -627,7 +627,18 @@ bool Engine::Download(const std::string& p, const RemoteE& r, const BaseE* b) {
     bool safe = !exists ? true : (b && !cur.d && cur.s == b->ls && SameTime(cur.m, b->lm));
     if (!safe && exists && !cur.d && (cur.a & FILE_ATTRIBUTE_REPARSE_POINT) && cloud::IsPartial(dst)) safe = true;   // 덜 받은 자리표시: 고친 내용이 없음
     if (!safe) { DeleteFileW(tmp.c_str()); Event("받기 보류", p, "로컬에서 그사이 바뀜 — 다음 차례에 판단"); return false; }
-    if (!MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING)) {
+    bool moved = MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+    if (!moved && GetLastError() == ERROR_ACCESS_DENIED) {
+        // 읽기 전용 파일(.git/objects 등)은 덮을 수 없음 → 읽기 전용을 잠깐 풀고 바꾼 뒤 다시 읽기 전용으로
+        DWORD a = GetFileAttributesW(dst.c_str());
+        if (a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_READONLY) && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
+            SetFileAttributesW(dst.c_str(), a & ~FILE_ATTRIBUTE_READONLY);
+            moved = MoveFileExW(tmp.c_str(), dst.c_str(), MOVEFILE_REPLACE_EXISTING);
+            if (moved) SetFileAttributesW(dst.c_str(), GetFileAttributesW(dst.c_str()) | FILE_ATTRIBUTE_READONLY);
+            else { DWORD e2 = GetLastError(); SetFileAttributesW(dst.c_str(), a); SetLastError(e2); }
+        } else SetLastError(ERROR_ACCESS_DENIED);
+    }
+    if (!moved) {
         DWORD e = GetLastError(); DeleteFileW(tmp.c_str());
         stats.errors++; Event("받기 실패", p, e == ERROR_SHARING_VIOLATION || e == ERROR_ACCESS_DENIED ? "다른 프로그램이 쓰는 중" : "바꾸기 실패 " + std::to_string(e));
         return false;
