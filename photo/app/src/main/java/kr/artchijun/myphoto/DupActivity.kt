@@ -76,12 +76,15 @@ class DupActivity : Activity() {
         bottomBar().visibility = View.GONE
         val small = CheckBox(this).apply { text = "작게 줄인 사본도 찾기 (찍은 시각과 그림이 같고 해상도만 작은 것)"; setTextColor(ui.text); isChecked = pf.bool("dup_small", true)
             setOnCheckedChangeListener { _, b -> pf.putBool("dup_small", b) } }
+        val edit = CheckBox(this).apply { text = "같은 사진의 다른 판도 찾기 (이름·찍은 시각·그림이 같은 편집본·다시 저장한 것, 원본을 남김)"; setTextColor(ui.text); isChecked = pf.bool("dup_edit", true)
+            setOnCheckedChangeListener { _, b -> pf.putBool("dup_edit", b) } }
         val rules = Dups.rules(this).filter { it.on }.mapIndexed { i, r -> "${i + 1}. " + Dups.ruleNames[r.key] + (if (r.key == "folder") " (" + Dups.preferred(this).filter { it != Dups.REST }.take(3).joinToString(" > ") { it.trimStart('/') }.ifEmpty { "아직 안 정함" } + (if (Dups.preferred(this).count { it != Dups.REST } > 3) " …" else "") + ")" else "") }
         val col = ui.col(
             ui.label("시놀로지 공유 공간에서 중복을 찾습니다", 16f, ui.text, bold = true),
             scopeBox(),
-            ui.label("• 정확한 중복: 크기·찍은 시각이 같고 파일 내용(앞·가운데·뒤 일부)까지 같은 것\n• 줄인 사본: 같은 사진을 메신저 등으로 줄여 저장한 것 (작은 미리보기를 견줘 그림이 같은 것만)\n찾기만 하고 바로 지우지 않습니다. 묶음마다 남길 것을 보여 드리고, 바꾼 뒤 [지우기]를 누를 때 지웁니다.", 13.5f, ui.sub).apply { layoutParams = ui.lp(top = 8) },
+            ui.label("• 정확한 중복: 크기·찍은 시각이 같고 파일 내용(앞·가운데·뒤 일부)까지 같은 것\n• 줄인 사본: 같은 사진을 메신저 등으로 줄여 저장한 것 (작은 미리보기를 견줘 그림이 같은 것만)\n• 다른 판: 이름·찍은 시각이 같은 편집본이나 다시 저장한 것 (원본을 남김)\n찾기만 하고 바로 지우지 않습니다. 묶음마다 남길 것을 보여 드리고, 바꾼 뒤 [지우기]를 누를 때 지웁니다.", 13.5f, ui.sub).apply { layoutParams = ui.lp(top = 8) },
             small.apply { layoutParams = ui.lp(top = 14) },
+            edit.apply { layoutParams = ui.lp(top = 6) },
             ui.label("남길 것 고르는 규칙 (위에서부터)", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(top = 18) },
             ui.label(rules.joinToString("\n"), 13.5f, ui.text).apply { layoutParams = ui.lp(top = 6) },
             ui.button("규칙 바꾸기", primary = false) { editRules() }.apply { layoutParams = ui.lp(h = ui.dp(44), top = 10) },
@@ -172,7 +175,7 @@ class DupActivity : Activity() {
         var stName = ""; var stAt = 0L
         val win = ArrayDeque<Pair<Long, Int>>()   // 최근 30초의 (시각, 한 개수) — 기억해 둔 것을 순식간에 넘긴 부분이 어림을 흐리지 않게
         bg.execute {
-            val r = try { Result.success(Dups.scan(this, pf.bool("dup_small", true), { stop }) { p ->
+            val r = try { Result.success(Dups.scan(this, pf.bool("dup_small", true), pf.bool("dup_edit", true), { stop }) { p ->
                 synchronized(win) {   // 여러 비교 스레드가 함께 부름
                     val now = System.currentTimeMillis()
                     if (p.stage != stName) { stName = p.stage; stAt = now; win.clear() }
@@ -209,7 +212,7 @@ class DupActivity : Activity() {
     private fun update() {
         val drop = groups.flatMap { it.drop }
         val bytes = drop.sumOf { it.it.size }
-        summary.text = "${groups.size}묶음 · 정확한 중복 ${groups.count { it.kind == "same" }} · 줄인 사본 ${groups.count { it.kind == "small" }}  — 지울 것: ${StatusBadge.kinds(drop.count { !it.it.video }, drop.count { it.it.video })}  — 누르면 남김/지움이 바뀜"
+        summary.text = "${groups.size}묶음 · 정확한 중복 ${groups.count { it.kind == "same" }} · 줄인 사본 ${groups.count { it.kind == "small" }} · 다른 판 ${groups.count { it.kind == "edit" }}  — 지울 것: ${StatusBadge.kinds(drop.count { !it.it.video }, drop.count { it.it.video })}  — 누르면 남김/지움이 바뀜"
         go.text = if (drop.isEmpty()) "지울 것 없음" else "모두 ${drop.size}개 지우기 (${Fmt.size(bytes)})"
         go.isEnabled = drop.isNotEmpty(); byFolder.isEnabled = drop.isNotEmpty()
         adapter.notifyDataSetChanged()
@@ -230,7 +233,7 @@ class DupActivity : Activity() {
                 setOnClickListener { deleteEntries(g.drop, "이 묶음에서 ${g.drop.size}개를 지울까요?", "이 묶음의 '남김' 사진은 그대로 둡니다.") }
             }
             return ui.col(
-                ui.row(ui.label((if (g.kind == "same") "정확한 중복" else "줄인 사본") + (if (g.entries.any { it.it.video }) " · 동영상" else "") + " · ${g.entries.size}개 · 지울 것 ${Fmt.size(g.drop.sumOf { it.it.size })}", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) },
+                ui.row(ui.label((when (g.kind) { "same" -> "정확한 중복"; "edit" -> "같은 사진의 다른 판"; else -> "줄인 사본" }) + (if (g.entries.any { it.it.video }) " · 동영상" else "") + " · ${g.entries.size}개 · 지울 것 ${Fmt.size(g.drop.sumOf { it.it.size })}", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) },
                     one).apply { setPadding(ui.dp(14), ui.dp(8), ui.dp(4), ui.dp(2)) },
                 HorizontalScrollView(this@DupActivity).apply { isHorizontalScrollBarEnabled = false; addView(row) },
             )

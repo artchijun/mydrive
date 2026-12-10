@@ -10,13 +10,15 @@ import java.security.MessageDigest
  *   1) 정확한 중복: 크기와 찍은 시각이 같고, 파일 앞부분(큰 파일은 가운데·뒷부분도) 64KB 내용까지 같은 것 (내용 비교는 후보만 조금 받아서)
  *   2) 작게 줄인 사본: 찍은 시각이 같고 가로세로 비율이 같은데 해상도가 다른 것 (카톡 등으로 줄어든 사본)
  *      — 같은 초에 찍은 다른 사진(연속 촬영)이 섞이지 않게 작은 미리보기의 그림 지문(dHash)까지 같은 것만
+ *   3) 같은 사진의 다른 판: 이름과 찍은 시각이 같고 비율이 같은(돌린 것 포함) 사진 — 편집본·다시 저장한 것. 그림 지문까지 같은 것만
+ *      — 기본으로 먼저 들어온 것(원본)을 남김
  *   남길 것 고르기: 사람이 순서를 정한 규칙을 차례로 적용 (선호 폴더 · 해상도 · 파일 크기 · 이름 · 날짜)
  */
 object Dups {
     class Entry(val it: Item, var path: String = "") {   // path: 폴더 경로 ("/JUN PHONE/DCIM/Camera")
         val full get() = "$path/${it.name}"
     }
-    class Group(val kind: String, val entries: List<Entry>) {   // kind: "same" 정확한 중복 · "small" 줄인 사본
+    class Group(val kind: String, val entries: List<Entry>) {   // kind: "same" 정확한 중복 · "small" 줄인 사본 · "edit" 같은 사진의 다른 판
         val keep = HashSet<Long>()   // 남길 사진 id
         val drop get() = entries.filter { it.it.id !in keep }
     }
@@ -90,7 +92,9 @@ object Dups {
     /** 규칙대로 묶음마다 하나만 남김 */
     fun decide(ctx: Context, groups: List<Group>, prefOverride: List<String>? = null) {
         val cmp = comparator(ctx, prefOverride)
-        for (g in groups) { g.keep.clear(); g.keep += g.entries.minWith(cmp).it.id }
+        // 다른 판: 원본(먼저 들어온 것)을 먼저, 같으면 규칙대로
+        val orig = Comparator<Entry> { a, b -> a.it.indexed.compareTo(b.it.indexed) }.then(cmp)
+        for (g in groups) { g.keep.clear(); g.keep += g.entries.minWith(if (g.kind == "edit") orig else cmp).it.id }
     }
 
     // ---------- 찾기 ----------
@@ -123,7 +127,7 @@ object Dups {
         return out
     }
 
-    fun scan(ctx: Context, small: Boolean, stop: () -> Boolean, progress: (Progress) -> Unit): List<Group> {
+    fun scan(ctx: Context, small: Boolean, edit: Boolean, stop: () -> Boolean, progress: (Progress) -> Unit): List<Group> {
         val ph = Photos(ctx)
         val ns = Photos.TEAM
         val sc = scope(ctx)
@@ -206,9 +210,37 @@ object Dups {
                 for (f in fs) { if (stop()) return emptyList(); f.get()?.let { groups += it } }
             } finally { pool2.shutdownNow() }
         }
+        // 4) 같은 사진의 다른 판: 이름·찍은 시각이 같고 비율이 같은(돌린 것 포함) 것 — 그림 지문까지 같아야 함
+        if (edit) {
+            val taken = groups.flatMap { g -> g.entries.map { it.it.id } }.toHashSet()
+            val ratio = { i: Item -> maxOf(i.w, i.h).toDouble() / minOf(i.w, i.h) }
+            val cands = ArrayList<Pair<Item, List<Item>>>()
+            for (c in all.filter { it.time > 0 && it.w > 0 && it.h > 0 && !it.video && it.id !in taken }.groupBy { it.name.lowercase() }.values.filter { it.size > 1 }) {
+                val left = c.sortedBy { it.indexed }.toMutableList()
+                while (left.size > 1) {
+                    val first = left.removeAt(0)
+                    val twins = left.filter { Library.sameMoment(it.time, first.time) && Math.abs(ratio(it) - ratio(first)) < 0.02 }
+                    if (twins.isNotEmpty()) { cands += first to twins; left.removeAll(twins) }
+                }
+            }
+            val pool3 = java.util.concurrent.Executors.newFixedThreadPool(8)
+            val done3 = java.util.concurrent.atomic.AtomicInteger()
+            try {
+                val fs = cands.map { (first, twins) -> pool3.submit<Group?> {
+                    if (stop()) return@submit null
+                    val ga = picGrid(ctx, ns, first)
+                    // 돌린 판(가로세로가 바뀐 것)은 그림을 돌려 견줌
+                    val same = if (ga == null) emptyList() else twins.filter { t -> picGrid(ctx, ns, t)?.let { g ->
+                        if ((t.w > t.h) == (first.w > first.h)) samePic(ga, g) else samePic(ga, turn(g, true)) || samePic(ga, turn(g, false)) } ?: false }
+                    progress(Progress("다른 판: 그림이 같은지 확인 중", done3.incrementAndGet(), cands.size))
+                    if (same.isEmpty()) null else Group("edit", (listOf(first) + same).map { Entry(it) })
+                } }
+                for (f in fs) { if (stop()) return emptyList(); f.get()?.let { groups += it } }
+            } finally { pool3.shutdownNow() }
+        }
         // 고른 폴더 + 다른 곳: 고른 폴더의 사진이 하나라도 든 묶음만
         if (inFolders != null && sc.outside) groups.retainAll { g -> g.entries.any { it.it.folderId in inFolders } }
-        // 4) 폴더 경로 (고른 폴더 안의 것은 이미 앎)
+        // 5) 폴더 경로 (고른 폴더 안의 것은 이미 앎)
         val paths = HashMap<Long, String>(inFolders ?: emptyMap())
         val folderIds = groups.flatMap { g -> g.entries.map { it.it.folderId } }.distinct().filter { it !in paths }
         folderIds.forEachIndexed { i, f ->
@@ -236,6 +268,10 @@ object Dups {
      *   전체 평균 차이가 작고(줄이면서 생기는 흐림·압축 정도) 크게 다른 곳이 한 군데도 없을 때만 같음
      *   → 같은 초에 이어 찍은 다른 사진(사람이 움직임 등)은 그 부분 칸이 크게 달라 빠짐
      */
+    /** 32×32 그림을 90도 돌림 (cw: 시계 방향) */
+    private fun turn(g: IntArray, cw: Boolean) = IntArray(g.size) { i -> val y = i / 32; val x = i % 32
+        if (cw) g[(31 - x) * 32 + y] else g[x * 32 + (31 - y)] }
+
     private fun samePic(a: IntArray, b: IntArray): Boolean {
         val shift = (b.sum() - a.sum()) / a.size   // 밝기가 조금 달라진 사본도 같게 보도록
         var tot = 0; var worst = 0
