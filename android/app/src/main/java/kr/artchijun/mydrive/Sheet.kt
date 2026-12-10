@@ -20,7 +20,7 @@ import android.widget.Switch
 import android.widget.TextView
 
 /**
- * 아래에서 올라오는 메뉴판 — 안드로이드 기본 글자 목록 대신 (그림 · 이름 · 짧은 설명 · 지금 값 · 스위치 · ✓ · 위험 항목 빨강)
+ * 누른 자리 옆에 뜨는 메뉴 카드 — 안드로이드 기본 글자 목록 대신 (그림 · 이름 · 짧은 설명 · 지금 값 · 스위치 · ✓ · 위험 항목 빨강)
  *   Sheet.show(this, ui, "Download", "내장 저장소 · 파일 16개", "newfolder") {
  *       quick("refresh", "새로 고침") { … }                // 맨 위 그림 단추 줄 (4개까지 한 줄)
  *       head("이 폴더")                                     // 묶음 제목
@@ -81,6 +81,9 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
     private val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
 
     companion object {
+        /** 마지막으로 누른 자리 (화면 좌표) — 각 화면의 dispatchTouchEvent 에서 Sheet.touch(ev) */
+        @JvmStatic var touchX = -1f; @JvmStatic var touchY = -1f
+        fun touch(ev: android.view.MotionEvent) { if (ev.actionMasked == android.view.MotionEvent.ACTION_DOWN) { touchX = ev.rawX; touchY = ev.rawY } }
         fun show(a: Activity, ui: Ui, title: String = "", sub: String? = null, icon: String? = null, build: Sheet.B.() -> Unit): Sheet {
             val s = Sheet(a, ui)
             s.topTitle = title; s.topSub = sub; s.topIcon = icon
@@ -95,30 +98,51 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
     private val tile get() = if (ui.dark) Color.parseColor("#333333") else Color.parseColor("#EEF0F4")
     private val tileOn get() = if (ui.dark) Color.parseColor("#1F3B4A") else Color.parseColor("#DCE8FB")
 
+    // 누른 자리 옆에 뜨는 카드: 오른쪽 절반에서 눌렀으면 카드 오른쪽 끝을, 왼쪽이면 왼쪽 끝을 그 자리에 맞춤.
+    //   아래에 자리가 있으면 누른 곳 바로 아래, 없으면 위로. 누른 자리를 모르면 화면 오른쪽 위
+    private lateinit var root: LinearLayout
+    private val cardW get() = minOf(dp(320), a.resources.displayMetrics.widthPixels - dp(24))
     private fun open() {
         dlg.requestWindowFeature(Window.FEATURE_NO_TITLE)
-        // 화면 높이의 85% 까지, 넘으면 판 안에서 굴림
-        val maxH = (a.resources.displayMetrics.heightPixels * 0.85f).toInt()
+        val maxH = (a.resources.displayMetrics.heightPixels * 0.8f).toInt()
         val scroll = object : ScrollView(a) {
             override fun onMeasure(w: Int, h: Int) = super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(maxH, View.MeasureSpec.AT_MOST))
         }.apply { isVerticalScrollBarEnabled = false; addView(body) }
-        val root = LinearLayout(a).apply {
+        root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply { setColor(bg); cornerRadii = floatArrayOf(dp(20).toFloat(), dp(20).toFloat(), dp(20).toFloat(), dp(20).toFloat(), 0f, 0f, 0f, 0f) }
-            setPadding(0, dp(8), 0, dp(14))
-            addView(View(a).apply { background = ui.round(ui.line, 2); layoutParams = LinearLayout.LayoutParams(dp(36), dp(4)).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = dp(6) } })
+            background = GradientDrawable().apply { setColor(bg); cornerRadius = dp(16).toFloat(); setStroke(dp(1), ui.line) }
+            setPadding(0, dp(8), 0, dp(8))
+            clipToOutline = true
             addView(scroll)
         }
         dlg.setContentView(root)
         dlg.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
-            setGravity(Gravity.BOTTOM)
-            setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
-            setWindowAnimations(android.R.style.Animation_InputMethod)
-            setDimAmount(0.45f)
+            setWindowAnimations(android.R.style.Animation_Dialog)
+            setDimAmount(0.25f)
         }
         render()
         dlg.show()
+    }
+    /** 카드 크기를 재고 누른 자리 옆에 놓음 (쪽이 바뀌어 높이가 달라져도 다시) */
+    private fun place() {
+        val w = dlg.window ?: return
+        val dm = a.resources.displayMetrics
+        val sw = dm.widthPixels; val sh = dm.heightPixels
+        val top = a.window.decorView.rootWindowInsets?.let { if (android.os.Build.VERSION.SDK_INT >= 30) it.getInsets(android.view.WindowInsets.Type.statusBars()).top else @Suppress("DEPRECATION") it.systemWindowInsetTop } ?: 0
+        root.measure(View.MeasureSpec.makeMeasureSpec(cardW, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec((sh * 0.8f).toInt(), View.MeasureSpec.AT_MOST))
+        val h = root.measuredHeight
+        val tx = if (touchX >= 0) touchX.toInt() else sw - dp(24)
+        val ty = if (touchY >= 0) touchY.toInt() else top + dp(40)
+        var x = if (tx > sw / 2) tx + dp(16) - cardW else tx - dp(16)
+        x = x.coerceIn(dp(12), sw - cardW - dp(12))
+        var y = if (ty + dp(12) + h < sh - dp(16)) ty + dp(12) else ty - dp(12) - h   // 아래에 자리가 없으면 위로
+        y = y.coerceIn(top + dp(8), maxOf(top + dp(8), sh - h - dp(16)))
+        val lp = w.attributes
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.x = x; lp.y = y - top   // 창 좌표는 상태 표시줄 아래부터
+        lp.width = cardW; lp.height = ViewGroup.LayoutParams.WRAP_CONTENT
+        w.attributes = lp
     }
 
     private fun go(title: String, build: B.() -> Unit) { stack += title to build; render() }
@@ -132,7 +156,7 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
         val b = B(); b.build()
         if (b.parts.lastOrNull() is Part.Line) b.parts.removeAt(b.parts.size - 1)
         for (p in b.parts) when (p) {
-            is Part.Head -> body.addView(ui.label(p.t, 12.5f, ui.sub).apply { setPadding(dp(22), dp(10), dp(22), dp(4)) })
+            is Part.Head -> body.addView(ui.label(p.t, 12.5f, ui.sub).apply { setPadding(dp(18), dp(10), dp(18), dp(4)) })
             is Part.Line -> body.addView(View(a).apply { setBackgroundColor(ui.line); layoutParams = LinearLayout.LayoutParams(-1, dp(1)).apply { setMargins(dp(20), dp(6), dp(20), dp(6)) } })
             is Part.Note -> body.addView(ui.label(p.t, 12.5f, ui.sub).apply { setPadding(dp(22), dp(6), dp(22), dp(6)) })
             is Part.Quicks -> quicks(p.qs)
@@ -140,6 +164,7 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
             is Part.Toggle -> toggleRow(p)
             is Part.Choice -> choiceRow(p)
         }
+        place()
     }
 
     private fun glyph(kind: String, color: Int, size: Int = 22) = ImageView(a).apply {
@@ -147,7 +172,7 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
     }
 
     private fun header(icon: String?, title: String, sub: String?, sub2: Boolean) {
-        val r = ui.row().apply { setPadding(dp(if (sub2) 8 else 20), dp(4), dp(20), dp(10)) }
+        val r = ui.row().apply { setPadding(dp(if (sub2) 4 else 18), dp(4), dp(16), dp(8)) }
         if (sub2) r.addView(ui.iconBtn(Glyph("back", ui.text), "뒤로") { back() })
         else if (icon != null) r.addView(glyph(icon, ui.accent).apply { (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(12) })
         val t = ui.col(ui.label(title, 16.5f, ui.text, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.MIDDLE })
@@ -159,7 +184,7 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
 
     private fun quicks(qs: List<Quick>) {
         qs.chunked(4).forEach { line ->
-            val r = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(14), dp(2), dp(14), dp(10)) }
+            val r = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(10), dp(2), dp(10), dp(8)) }
             line.forEach { q ->
                 val col = if (q.on) ui.accent else ui.text
                 val cell = LinearLayout(a).apply {
@@ -188,8 +213,8 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
     private fun itemRow(p: Part.Item) {
         val color = if (p.danger) ui.red else if (p.check) ui.accent else ui.text
         val r = ui.row().apply {
-            setPadding(dp(22), dp(if (p.sub.isNullOrEmpty()) 14 else 10), dp(20), dp(if (p.sub.isNullOrEmpty()) 14 else 10))
-            minimumHeight = dp(52)
+            setPadding(dp(18), dp(if (p.sub.isNullOrEmpty()) 12 else 9), dp(16), dp(if (p.sub.isNullOrEmpty()) 12 else 9))
+            minimumHeight = dp(48)
             background = if (p.check) ui.press(ColorDrawable(tileOn)) else ui.press(null)
         }
         when {

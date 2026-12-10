@@ -56,6 +56,7 @@ class SyncActivity : Activity() {
     private val cards = ArrayList<Card>()
     private var shown = ""
 
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean { Sheet.touch(ev); return super.dispatchTouchEvent(ev) }   // 메뉴 카드를 누른 자리 옆에
     override fun onCreate(savedInstanceState: Bundle?) {
         ui = Ui(this); if (!ui.dark) setTheme(R.style.AppTheme_Light)
         super.onCreate(savedInstanceState)

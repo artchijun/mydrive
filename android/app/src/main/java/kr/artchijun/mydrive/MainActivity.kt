@@ -129,6 +129,7 @@ class MainActivity : Activity(), Transfers.Listener {
     private var stamp = 0
     companion object { const val ACTION_GO = "kr.artchijun.mydrive.GO" }
 
+    override fun dispatchTouchEvent(ev: android.view.MotionEvent): Boolean { Sheet.touch(ev); return super.dispatchTouchEvent(ev) }   // 메뉴 카드를 누른 자리 옆에
     override fun onCreate(savedInstanceState: Bundle?) {
         ui = Ui(this); if (!ui.dark) setTheme(R.style.AppTheme_Light)
         super.onCreate(savedInstanceState)
@@ -528,7 +529,7 @@ class MainActivity : Activity(), Transfers.Listener {
     private fun tabMenu(i: Int) {
         val t = tabs[i]
         Sheet.show(this, ui, tabTitle(t.loc), placeText(t.loc), "listview") {
-            quick("pin", if (t.pinned) "고정 풀기" else "고정", on = t.pinned) { t.pinned = !t.pinned; renderTabs() }
+            quick("pin", "고정", on = t.pinned) { t.pinned = !t.pinned; renderTabs() }
             quick("copy", "복제") { tabs.add(i + 1, Tab(t.loc)); renderTabs() }
             quick("close", "닫기") { if (t.pinned) toast("고정한 탭입니다 — 먼저 고정을 풀어 주세요") else closeTab(i) }
             if (tabs.size > 1) item("close", "다른 탭 모두 닫기", sub = "고정한 탭은 남김") { val keep = tabs.filterIndexed { k, x -> k == i || x.pinned }; tabs.clear(); tabs.addAll(keep); cur = tabs.indexOf(t); renderTabs(); load() }
@@ -945,7 +946,7 @@ class MainActivity : Activity(), Transfers.Listener {
         }
         Sheet.show(this, ui, r.title, r.sub.ifEmpty { placeText(g) }) {
             quick("plus", "새 탭") { newTab(g) }
-            quick("pin", if (fav) "즐겨찾기 빼기" else "즐겨찾기", on = fav) { toggleFav(g) }
+            quick("pin", "즐겨찾기", on = fav) { toggleFav(g) }
             if (home) quick("edit", "홈 편집") { editHome() }
             opts.forEachIndexed { k, (t, f) -> item(icons[k], t, danger = icons[k] == "close") { f() } }
         }
@@ -1435,7 +1436,7 @@ class MainActivity : Activity(), Transfers.Listener {
             quick("refresh", "새로 고침") { if (tab.loc.kind == "home") loadNas(); load() }
             if (l.browsable) {
                 quick("plus", "새 탭") { newTab(tab.loc) }
-                quick("pin", if (fav) "즐겨찾기 빼기" else "즐겨찾기", on = fav) { toggleFav() }
+                quick("pin", "즐겨찾기", on = fav) { toggleFav() }
             }
             quick("settings", "설정") { openSettings() }
             if (l.kind == "usage") { val u = mutableListOf<Pair<String, () -> Unit>>(); usageMenu(u); if (u.isNotEmpty()) { head("분석"); u.forEach { (t, f) -> item("chart", t) { f() } } } }
