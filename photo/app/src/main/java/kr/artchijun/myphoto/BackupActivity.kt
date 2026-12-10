@@ -341,10 +341,14 @@ class BackupActivity : Activity() {
         }.start()
     }
     private fun alignRun() {
-        val wait = android.app.ProgressDialog(this).apply { setMessage("서버에서 옮기는 중…"); setCancelable(false); show() }
+        val wait = android.app.ProgressDialog(this).apply { setMessage("서버에서 옮길 사진을 다시 확인하는 중…\n(화면을 켜 두세요)"); setCancelable(false); show() }
+        window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val h = android.os.Handler(mainLooper)
+        val tick = object : Runnable { override fun run() { if (!wait.isShowing) return; Backup.current?.let { wait.setMessage(it.name + "\n(화면을 켜 두세요. 멈춰도 옮긴 것은 그대로)") }; h.postDelayed(this, 1000) } }
+        h.post(tick)
         Thread {
             val r = try { val a = Backup.align(this, dry = false); "서버 위치 맞추기를 마쳤습니다 (${"%,d".format(a.total)}장 옮기기 시도). 폴더마다 옮긴 장수는 아래 최근 기록에 있습니다" } catch (e: Exception) { "하지 못했습니다: ${e.message ?: e.javaClass.simpleName}" }
-            runOnUiThread { wait.dismiss(); if (!isFinishing) { android.widget.Toast.makeText(this, r, android.widget.Toast.LENGTH_LONG).show(); build() } }
+            runOnUiThread { wait.dismiss(); window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); if (!isFinishing) { android.widget.Toast.makeText(this, r, android.widget.Toast.LENGTH_LONG).show(); build() } }
         }.start()
     }
 

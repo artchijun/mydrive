@@ -455,11 +455,7 @@ object Backup {
         val there = HashMap<String, HashMap<String, Long>?>()
         fun namesAt(path: String) = there.getOrPut(path) { ph.folderByPath(ns, path, false)?.let { listNames(ph, ns, it) } }
         var dup = 0
-        // 휴대폰 폴더와 짝인 서버 폴더 (휴대폰에 있는 폴더를 그대로 올린 자리). 이 폴더에 있는 서버 사본만 옮김 —
-        // 옛 휴대폰 백업(JUN PHONE_OLD 등)이나 서버에서 따로 만든 폴더의 사진은 이름·크기가 같아도 건드리지 않음
-        val mirrors = HashSet<String>()
-        d.rawQuery("SELECT DISTINCT rel FROM media", null).use { c -> while (c.moveToNext()) mirrors += ("/" + st.root + "/" + (c.getString(0) ?: "").trim('/')).trimEnd('/') }
-        fun mirror(path: String) = path in mirrors || (st.byMonth && path.substringBeforeLast('/').substringBeforeLast('/') in mirrors)
+        // 기기 폴더 안의 서버 사본은 어디에 있든(옛 백업 폴더 포함) 휴대폰과 같은 자리로 옮김 — 사용자가 그렇게 정함
         val pairs = HashMap<String, Int>(); val kept = HashMap<String, Int>()
         for (f in rows) {
             if (halt()) return null
@@ -469,7 +465,6 @@ object Backup {
             val want = target(st, f.rel, f.taken)
             val cur = Library.folderPath(ctx, m.server.folderId)
             if (cur == want || !(cur + "/").startsWith(root)) { clear(f.key); continue }   // 이미 그 자리 · 기기 폴더 밖
-            if (!mirror(cur)) { kept[cur] = (kept[cur] ?: 0) + 1; clear(f.key); continue }   // 휴대폰 폴더와 짝이 아닌 서버 폴더
             val srvId = if (m.server.id > 0) m.server.id else ids(m.server.folderId)[m.server.name.lowercase()]
             if (srvId == null) { clear(f.key); continue }
             if (namesAt(want)?.get(f.name.lowercase()) == f.size) { dup++; clear(f.key); continue }
@@ -478,30 +473,40 @@ object Backup {
         }
         val plan = Align(jobs.mapValues { it.value.size }, dup, rows.size, pairs, kept)
         if (dry) return plan
+        var moved = 0
         for ((path, list) in jobs) {
             if (halt()) return plan
             current = Progress(0, 0, "서버에서도 옮기는 중: ${path.substringAfterLast('/')}", 0, 0)
             try {
                 val fid = ph.folderByPath(ns, path, true)!!
-                for (part in list.chunked(200)) {
+                for (part in list.chunked(500)) {
+                    if (halt()) return plan
                     val t = ph.syno.call("$ns.BackgroundTask.File", "move", 1, mapOf("item_id" to part.map { it.srvId }, "folder_id" to emptyList<Long>(), "target_folder_id" to fid, "action" to "skip"))
                     val tid = t.optJSONObject("task_info")?.optLong("id") ?: 0
                     // 서버가 뒤에서 옮김 → 끝날 때까지 잠깐 기다림 (상태를 못 읽어도 아래에서 실제로 옮겨졌는지 확인함)
-                    for (i in 0 until 60) {
-                        Thread.sleep(1000)
+                    for (i in 0 until 600) {   // 0.5초마다, 5분까지
+                        Thread.sleep(500)
                         val stt = try { ph.syno.call("SYNO.Foto.BackgroundTask.Info", "get_status", 1, mapOf("id" to listOf(tid))).optJSONArray("list")?.optJSONObject(0)?.optString("status") } catch (e: Exception) { null }
-                        if (stt == null && i >= 4) break
+                        if (stt == null && i >= 8) break
                         if (stt == "done") break
                     }
+                    moved += part.size
+                    current = Progress(0, 0, "서버에서 옮기는 중 ${"%,d".format(moved)} / ${"%,d".format(plan.total)}장 (${path.substringAfterLast('/')})", 0, 0)
                 }
                 val now = listNames(ph, ns, fid)
                 var ok = 0
-                for (j in list) {
-                    if (now[j.f.name.lowercase()] == j.f.size) {
-                        d.update("media", ContentValues().apply { put("srv_folder", fid); put("srv_path", path); put("srv_at", System.currentTimeMillis()); put("follow", 0) }, "id=?", arrayOf(j.f.key.toString()))
-                        Library.moved(ctx, j.srvId, j.from, j.f.name, fid); ok++
-                    } else d.execSQL("UPDATE media SET follow=" + (if (j.f.tries >= 3) 0 else j.f.tries + 1) + " WHERE id=${j.f.key}")
-                }
+                val done = ArrayList<Triple<Long, Long, String>>()
+                d.beginTransaction()
+                try {
+                    for (j in list) {
+                        if (now[j.f.name.lowercase()] == j.f.size) {
+                            d.update("media", ContentValues().apply { put("srv_folder", fid); put("srv_path", path); put("srv_at", System.currentTimeMillis()); put("follow", 0) }, "id=?", arrayOf(j.f.key.toString()))
+                            done += Triple(j.srvId, j.from, j.f.name); ok++
+                        } else d.execSQL("UPDATE media SET follow=" + (if (j.f.tries >= 3) 0 else j.f.tries + 1) + " WHERE id=${j.f.key}")
+                    }
+                    d.setTransactionSuccessful()
+                } finally { d.endTransaction() }
+                Library.movedAll(ctx, done, fid)
                 log(ctx, "서버에서도 옮김: ${path} ← ${ok}장" + (if (ok < list.size) " (못 옮김 ${list.size - ok}장 — 서버에는 원래 자리에 그대로)" else ""))
             } catch (e: Exception) {
                 for (j in list) d.execSQL("UPDATE media SET follow=" + (if (j.f.tries >= 3) 0 else j.f.tries + 1) + " WHERE id=${j.f.key}")

@@ -199,9 +199,14 @@ object Library {
     /** 서버에서 사진을 다른 폴더로 옮겼음 → 적어 둔 목록의 폴더도 고침 (번호를 모르던 것은 그 폴더의 같은 이름으로) */
     fun moved(ctx: Context, id: Long, from: Long, name: String, to: Long) {
         for (t in listOf("srv", "srvb")) {
-            db(ctx).execSQL("UPDATE $t SET folder=$to WHERE id=$id")
-            db(ctx).execSQL("UPDATE $t SET folder=$to WHERE folder=$from AND id<0 AND name=?", arrayOf(name))
+            if (id > 0) db(ctx).execSQL("UPDATE $t SET folder=$to WHERE id=$id")   // 번호로 바로 (이름으로 찾기는 표 전체를 훑어 느림 — 번호가 없을 때만)
+            else db(ctx).execSQL("UPDATE $t SET folder=$to WHERE folder=$from AND id<0 AND name=?", arrayOf(name))
         }
+    }
+    /** 여러 장을 한 번에 (한 묶음으로 적어 빠르게) */
+    fun movedAll(ctx: Context, items: List<Triple<Long, Long, String>>, to: Long) {
+        val d = db(ctx); d.beginTransaction()
+        try { for ((id, from, name) in items) moved(ctx, id, from, name, to); d.setTransactionSuccessful() } finally { d.endTransaction() }
     }
 
     fun serverItem(ctx: Context, id: Long, scope: Int = ALL): Item? = db(ctx).rawQuery("SELECT id,name,size,time,folder,type,ck,unit,w,h FROM ${table(scope)} WHERE id=?", arrayOf(id.toString())).use { c ->
