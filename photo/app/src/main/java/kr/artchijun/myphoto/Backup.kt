@@ -469,6 +469,13 @@ object Backup {
     private class Job(val f: F, val srvId: Long, val from: Long)
     /** 바로 전 미리보기의 계획 (15분 안에 [옮기기]를 누르면 다시 견주지 않고 그대로 씀) */
     @Volatile private var lastPlan: Triple<Long, Map<String, List<Job>>, Align>? = null
+    /** 서버 그 폴더에 있는 같은 이름 사진이 찍은 때도 같은가 (백업 폴더 목록에서) */
+    private fun sameShot(ctx: Context, ph: Photos, ns: String, path: String, f: F): Boolean = try {
+        val fid = ph.folderByPath(ns, path, false)
+        val t = (f.taken + java.util.TimeZone.getDefault().getOffset(f.taken)) / 1000
+        fid != null && Library.db(ctx).rawQuery("SELECT time FROM srvb WHERE folder=? AND name=? COLLATE NOCASE", arrayOf(fid.toString(), f.name)).use { c ->
+            var hit = false; while (c.moveToNext()) if (Library.sameMoment(c.getLong(0), t)) hit = true; hit }
+    } catch (e: Exception) { false }
     /** 휴대폰의 다른 폴더에 같은 이름·크기 사진이 또 있나 (휴대폰 안 중복) */
     private fun twin(d: SQLiteDatabase, f: F): Boolean =
         d.rawQuery("SELECT 1 FROM media WHERE name=? AND size=? AND id<>? AND rel<>? LIMIT 1", arrayOf(f.name, f.size.toString(), f.key.toString(), f.rel)).use { it.moveToFirst() }
@@ -483,7 +490,8 @@ object Backup {
             val out = ArrayList<F>(c.count)
             while (c.moveToNext()) {
                 val f = F(c.getLong(0), c.getInt(1) == 1, c.getString(2) ?: "", c.getString(3) ?: "", c.getLong(4), c.getLong(5), c.getInt(6))
-                if (all && !full && c.getString(7)?.substringBeforeLast('#') == okSig(st, f.rel)) { skipped++; continue }   // 전에 제자리로 확인했고 휴대폰 자리도 그대로
+                val ok = c.getString(7)
+                if (all && !full && ok?.substringBeforeLast('#') == okSig(st, f.rel) && !ok.endsWith("#c")) { skipped++; continue }   // 이름 충돌은 기준이 바뀌었을 수 있어 다시 봄   // 전에 제자리로 확인했고 휴대폰 자리도 그대로
                 out += f
             }
             out }
@@ -541,6 +549,8 @@ object Backup {
             val h = hs[0]
             val have = namesAt(h.want)?.get(h.f.name.lowercase())
             if (have == h.f.size) { dup++; if (dupList.size < 300) dupList += label(h) + "\n  서버: " + h.cur.removePrefix(root) + " 와 " + h.want.removePrefix(root); okay(h.f, "s"); continue }   // 옮길 곳에 같은 사진이 이미 있음 (서버에 두 군데)
+            // 이름만 같고 크기가 다른 것: 찍은 때도 같으면 같은 사진의 다른 판(편집본·카카오톡 원본/압축본 등) → 원본 우선으로 이미 있는 것으로 봄
+            if (have != null && sameShot(ctx, ph, ns, h.want, h.f)) { dup++; if (dupList.size < 300) dupList += label(h) + "\n  서버 " + h.want.removePrefix(root) + " 에 같은 사진의 다른 판"; okay(h.f, "s"); continue }
             if (have != null) { clash++; if (clashList.size < 300) clashList += label(h) + "\n  서버 " + h.want.removePrefix(root) + " 에 이름만 같은 다른 사진"; okay(h.f, "c"); continue }   // 옮길 곳에 이름만 같은 다른 사진
             jobs.getOrPut(h.want) { ArrayList() } += Job(h.f, h.srvId, h.from)
             pairs["${h.cur}\t${h.want}"] = (pairs["${h.cur}\t${h.want}"] ?: 0) + 1

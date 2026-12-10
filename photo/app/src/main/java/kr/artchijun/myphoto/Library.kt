@@ -47,7 +47,7 @@ object Library {
         }
     }
     @Volatile private var dbh: Db? = null
-    private fun db(ctx: Context) = (dbh ?: synchronized(this) { dbh ?: Db(ctx.applicationContext).also { dbh = it } }).writableDatabase
+    fun db(ctx: Context) = (dbh ?: synchronized(this) { dbh ?: Db(ctx.applicationContext).also { dbh = it } }).writableDatabase
 
     // ---------- 서버 목록 ----------
     private val busy = HashSet<Int>()   // 지금 읽는 중인 범위 (범위마다 따로 — 서버 전체를 읽는 동안에도 백업 폴더는 읽을 수 있게)
