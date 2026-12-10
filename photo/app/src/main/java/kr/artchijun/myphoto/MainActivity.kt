@@ -253,7 +253,7 @@ class MainActivity : Activity() {
             paint()
         }
         fun paintChips() {
-            for (i in 0 until chips.childCount) {
+            for (i in kinds.indices) {   // 칩 줄 끝의 '장치' 단추는 따로 칠함
                 val sel = kinds[i].first == status
                 val c = chips.getChildAt(i) as LinearLayout
                 c.background = ui.press(ui.round(if (sel) ui.accent else ui.panel2, 17), 17)

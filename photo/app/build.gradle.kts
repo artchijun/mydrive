@@ -18,8 +18,8 @@ android {
         applicationId = "kr.artchijun.myphoto"
         minSdk = 29          // 안드로이드 10 이상
         targetSdk = 35
-        versionCode = 45
-        versionName = "0.5.7"
+        versionCode = 46
+        versionName = "0.5.8"
         // 그림 인식 엔진은 기기 종류마다 따로 들어 있어 크다 → 요즘 휴대폰(64비트 ARM)용만 넣음 (앱 크기 46MB → 약 15MB)
         ndk { abiFilters += "arm64-v8a" }
     }
