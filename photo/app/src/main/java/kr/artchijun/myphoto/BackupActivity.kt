@@ -326,9 +326,12 @@ class BackupActivity : Activity() {
                 wait.dismiss()
                 if (isFinishing) return@runOnUiThread
                 val a = r.getOrElse { android.app.AlertDialog.Builder(this).setTitle("서버 위치 맞추기").setMessage("하지 못했습니다: ${it.message ?: it.javaClass.simpleName}").setPositiveButton("확인", null).show(); return@runOnUiThread }
-                val lines = a.moves.entries.sortedByDescending { it.value }.joinToString("\n") { "· " + it.key.removePrefix("/" + st.root + "/") + "  ←  " + "%,d".format(it.value) + "장" }
+                fun short(p: String) = p.removePrefix("/" + st.root + "/").removePrefix("/" + st.root).ifEmpty { "(맨 위)" }
+                val lines = a.pairs.entries.sortedByDescending { it.value }.joinToString("\n") { val (from, to) = it.key.split('\t'); "· ${short(from)} → ${short(to)}   ${"%,d".format(it.value)}장" }
+                val keptLines = a.kept.entries.sortedByDescending { it.value }.take(8).joinToString("\n") { "· ${short(it.key)}   ${"%,d".format(it.value)}장" }
                 val msg = "백업된 사진 ${"%,d".format(a.checked)}장을 살폈습니다.\n\n" +
-                    (if (a.total == 0) "서버 자리가 휴대폰과 모두 같습니다." else "서버에서 이렇게 옮깁니다 (다시 올리지 않고 자리만 바꿈):\n$lines") +
+                    (if (a.total == 0) "옮길 것이 없습니다." else "서버에서 이렇게 옮깁니다 (지금 서버 폴더 → 휴대폰과 같은 폴더, 다시 올리지 않고 자리만 바꿈):\n$lines") +
+                    (if (a.kept.isNotEmpty()) "\n\n휴대폰에 없는 서버 폴더(옛 백업 등)에 있어 그대로 둔 것 ${"%,d".format(a.kept.values.sum())}장:\n$keptLines" else "") +
                     (if (a.dup > 0) "\n\n서버에 같은 사진이 이미 두 군데 있어 그대로 둔 것: ${"%,d".format(a.dup)}장" else "") +
                     "\n\n${st.root} 폴더 밖의 서버 사진은 건드리지 않습니다. 서버에서 지우는 일은 하지 않습니다."
                 val b = android.app.AlertDialog.Builder(this).setTitle("서버 위치 맞추기").setMessage(msg)

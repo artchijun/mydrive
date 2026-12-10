@@ -411,7 +411,8 @@ object Backup {
      *   - 옮긴 뒤 그 폴더에 같은 이름·크기가 실제로 있는지 확인하고 나서야 기록을 고침. 세 번 해도 안 되면 그만둠 (서버 사진은 원래 자리에 그대로)
      */
     /** 서버 위치 맞추기의 계획: 옮길 서버 폴더 → 장수, 서버에 두 군데 있어 그대로 둔 장수, 살펴본 장수 */
-    class Align(val moves: Map<String, Int>, val dup: Int, val checked: Int) { val total get() = moves.values.sum() }
+    /** moves = 옮길 곳 → 장수, pairs = "지금 서버 폴더\t옮길 곳" → 장수, kept = 휴대폰 폴더와 짝이 아닌 서버 폴더(옛 백업 등)라 그대로 둔 것: 서버 폴더 → 장수 */
+    class Align(val moves: Map<String, Int>, val dup: Int, val checked: Int, val pairs: Map<String, Int> = emptyMap(), val kept: Map<String, Int> = emptyMap()) { val total get() = moves.values.sum() }
 
     /**
      * 서버 위치 맞추기 — 백업된 휴대폰 사진마다 서버 사본(이름·크기로 찾음)의 자리를 휴대폰 자리와 견주어, 다르면 서버에서 옮김.
@@ -454,6 +455,12 @@ object Backup {
         val there = HashMap<String, HashMap<String, Long>?>()
         fun namesAt(path: String) = there.getOrPut(path) { ph.folderByPath(ns, path, false)?.let { listNames(ph, ns, it) } }
         var dup = 0
+        // 휴대폰 폴더와 짝인 서버 폴더 (휴대폰에 있는 폴더를 그대로 올린 자리). 이 폴더에 있는 서버 사본만 옮김 —
+        // 옛 휴대폰 백업(JUN PHONE_OLD 등)이나 서버에서 따로 만든 폴더의 사진은 이름·크기가 같아도 건드리지 않음
+        val mirrors = HashSet<String>()
+        d.rawQuery("SELECT DISTINCT rel FROM media", null).use { c -> while (c.moveToNext()) mirrors += ("/" + st.root + "/" + (c.getString(0) ?: "").trim('/')).trimEnd('/') }
+        fun mirror(path: String) = path in mirrors || (st.byMonth && path.substringBeforeLast('/').substringBeforeLast('/') in mirrors)
+        val pairs = HashMap<String, Int>(); val kept = HashMap<String, Int>()
         for (f in rows) {
             if (halt()) return null
             val p1 = Library.Phone(f.key, f.video, f.rel, f.name, f.size, f.taken)
@@ -462,12 +469,14 @@ object Backup {
             val want = target(st, f.rel, f.taken)
             val cur = Library.folderPath(ctx, m.server.folderId)
             if (cur == want || !(cur + "/").startsWith(root)) { clear(f.key); continue }   // 이미 그 자리 · 기기 폴더 밖
+            if (!mirror(cur)) { kept[cur] = (kept[cur] ?: 0) + 1; clear(f.key); continue }   // 휴대폰 폴더와 짝이 아닌 서버 폴더
             val srvId = if (m.server.id > 0) m.server.id else ids(m.server.folderId)[m.server.name.lowercase()]
             if (srvId == null) { clear(f.key); continue }
             if (namesAt(want)?.get(f.name.lowercase()) == f.size) { dup++; clear(f.key); continue }
             jobs.getOrPut(want) { ArrayList() } += Job(f, srvId, m.server.folderId)
+            pairs["$cur\t$want"] = (pairs["$cur\t$want"] ?: 0) + 1
         }
-        val plan = Align(jobs.mapValues { it.value.size }, dup, rows.size)
+        val plan = Align(jobs.mapValues { it.value.size }, dup, rows.size, pairs, kept)
         if (dry) return plan
         for ((path, list) in jobs) {
             if (halt()) return plan
