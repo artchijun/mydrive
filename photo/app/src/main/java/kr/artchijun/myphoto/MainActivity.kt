@@ -138,18 +138,22 @@ class MainActivity : Activity() {
         }
     }
 
-    /** 위 줄 메뉴: 공간 확보 · 중복 정리 · 설정 */
+    /** 위 줄 메뉴 → 도구 시트: 휴대폰 공간 · 서버 · 보기 (휴대폰 중복은 장수를 바로 셈) */
     private fun menu(anchor: View) {
-        val pm = android.widget.PopupMenu(this, anchor)
-        pm.menu.add(0, 1, 0, "공간 확보 (백업된 사진을 휴대폰에서 지우기)")
-        pm.menu.add(0, 2, 1, "중복 정리 (서버)")
-        pm.menu.add(0, 4, 2, "종류별로 보기 (문서·음식·풍경 … 서버 사진)")
-        pm.menu.add(0, 3, 3, "설정")
-        pm.setOnMenuItemClickListener { mi ->
-            if (mi.itemId == 4) { if (tab < 5) push("종류별" to classifyPage()) }
-            else startActivity(Intent(this, when (mi.itemId) { 1 -> FreeUpActivity::class.java; 2 -> DupActivity::class.java; else -> SettingsActivity::class.java })); true
-        }
-        pm.show()
+        fun go(c: Class<*>) = startActivity(Intent(this, c))
+        val phoneDup = Sheet.Item("중복 정리 — 휴대폰", "같은 사진이 휴대폰 두 폴더에", "copy", 0x334D3F2A) { go(PhoneDupActivity::class.java) }
+        Sheet.menu(this, ui, null, listOf(
+            Sheet.Section("휴대폰 공간", listOf(
+                Sheet.Item("공간 확보", "백업된 사진을 휴대폰에서 지우기", "trash", 0x332F7D4A) { go(FreeUpActivity::class.java) },
+                phoneDup)),
+            Sheet.Section("서버", listOf(
+                Sheet.Item("중복 정리 — 서버", "서버에 두 번 올라간 사진", "copy", 0x332A6A9D) { go(DupActivity::class.java) },
+                Sheet.Item("서버 위치 맞추기", "서버 폴더를 휴대폰 폴더와 같게", "move", 0x332A6A9D) { go(AlignActivity::class.java) })),
+            Sheet.Section("보기", listOf(
+                Sheet.Item("종류별로 보기", "문서·음식·풍경 … 서버 사진", "tag", 0x336A2A9D) { if (tab < 5) push("종류별" to classifyPage()) },
+                Sheet.Item("설정", null, "settings") { go(SettingsActivity::class.java) })),
+        ))
+        net.execute { val n = PhoneDups.count(this); runOnUiThread { phoneDup.setRight(if (n > 0) "%,d장".format(n) else "없음") } }
     }
 
     private fun onSel(n: Int) {
@@ -288,10 +292,10 @@ class MainActivity : Activity() {
                     runOnUiThread {
                         if (ds.isEmpty()) { Toast.makeText(this@MainActivity, "장치 폴더를 읽지 못했습니다", Toast.LENGTH_SHORT).show(); return@runOnUiThread }
                         val names = listOf("모두") + ds.map { it.trimStart('/') }
-                        AlertDialog.Builder(this@MainActivity).setTitle("장치 (서버의 맨 위 폴더)").setItems(names.toTypedArray()) { _, i ->
+                        Sheet.choose(this@MainActivity, ui, "장치 (서버의 맨 위 폴더)", names, if (device.isEmpty()) 0 else ds.indexOf(device) + 1) { i ->
                             val nd = if (i == 0) "" else ds[i - 1]
                             if (nd != device) { device = nd; Prefs(this@MainActivity).putStr("photo_device", nd); devGrid = null; paintDev(); show() }
-                        }.show()
+                        }
                     }
                 }
             }
@@ -371,9 +375,8 @@ class MainActivity : Activity() {
                     // 길게 누르면: 폴더째 지우기
                     list.setOnItemLongClickListener { _, _, p, _ ->
                         val f = rows.getOrNull(p) ?: return@setOnItemLongClickListener false
-                        AlertDialog.Builder(this).setTitle(f.name).setItems(arrayOf("폴더째 지우기")) { _, _ ->
-                            deleteFolder(f) { rows.remove(f); ad.notifyDataSetChanged() }
-                        }.show()
+                        Sheet.menu(this, ui, f.name, listOf(Sheet.Section(null, listOf(
+                            Sheet.Item("폴더째 지우기", "이 폴더와 안의 사진을 서버에서 지움 (먼저 한 번 더 물음)", "trash", red = true) { deleteFolder(f) { rows.remove(f); ad.notifyDataSetChanged() } }))))
                         true
                     }
                     if (rows.any { it != null }) list.addFooterView(ui.label("폴더를 길게 누르면 폴더째 지울 수 있습니다", 12.5f, ui.sub).apply { gravity = Gravity.CENTER; setPadding(0, ui.dp(14), 0, ui.dp(24)) }, null, false)

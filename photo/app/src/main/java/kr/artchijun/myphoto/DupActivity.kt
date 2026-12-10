@@ -80,8 +80,6 @@ class DupActivity : Activity() {
         bottomBar().visibility = View.GONE
         val small = CheckBox(this).apply { text = "작게 줄인 사본도 찾기 (찍은 시각과 그림이 같고 해상도만 작은 것)"; setTextColor(ui.text); isChecked = pf.bool("dup_small", true)
             setOnCheckedChangeListener { _, b -> pf.putBool("dup_small", b) } }
-        val phone = CheckBox(this).apply { text = "휴대폰 안 중복도 찾기 (같은 사진이 휴대폰 두 폴더에 있는 것 — 지우면 휴대폰 휴지통으로)"; setTextColor(ui.text); isChecked = pf.bool("dup_phone", true)
-            setOnCheckedChangeListener { _, b -> pf.putBool("dup_phone", b) } }
         val edit = CheckBox(this).apply { text = "정보만 다른 같은 사진도 찾기 (이름·찍은 시각·그림은 같은데 파일 정보가 조금 달라 크기가 다른 것)"; setTextColor(ui.text); isChecked = pf.bool("dup_edit", true)
             setOnCheckedChangeListener { _, b -> pf.putBool("dup_edit", b) } }
         val rules = Dups.rules(this).filter { it.on }.mapIndexed { i, r -> "${i + 1}. " + Dups.ruleNames[r.key] + (if (r.key == "folder") " (" + Dups.preferred(this).filter { it != Dups.REST }.take(3).joinToString(" > ") { it.trimStart('/') }.ifEmpty { "아직 안 정함" } + (if (Dups.preferred(this).count { it != Dups.REST } > 3) " …" else "") + ")" else "") }
@@ -91,7 +89,6 @@ class DupActivity : Activity() {
             ui.label("• 정확한 중복: 크기·찍은 시각이 같고 파일 내용(앞·가운데·뒤 일부)까지 같은 것\n• 줄인 사본: 같은 사진을 메신저 등으로 줄여 저장한 것 (작은 미리보기를 견줘 그림이 같은 것만)\n• 정보만 다른 같은 사진: 예전 폰 백업처럼 그림은 같은데 파일 정보(EXIF)만 조금 다른 것\n어느 묶음이든 휴대폰 사진의 짝(휴대폰과 같은 폴더에 있는 것)을 먼저 남깁니다.\n찾기만 하고 바로 지우지 않습니다. 묶음마다 남길 것을 보여 드리고, 바꾼 뒤 [지우기]를 누를 때 지웁니다.", 13.5f, ui.sub).apply { layoutParams = ui.lp(top = 8) },
             small.apply { layoutParams = ui.lp(top = 14) },
             edit.apply { layoutParams = ui.lp(top = 6) },
-            phone.apply { layoutParams = ui.lp(top = 6) },
             ui.label("남길 것 고르는 규칙 (위에서부터)", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(top = 18) },
             ui.label(rules.joinToString("\n"), 13.5f, ui.text).apply { layoutParams = ui.lp(top = 6) },
             ui.button("규칙 바꾸기", primary = false) { editRules() }.apply { layoutParams = ui.lp(h = ui.dp(44), top = 10) },
@@ -182,7 +179,7 @@ class DupActivity : Activity() {
         var stName = ""; var stAt = 0L
         val win = ArrayDeque<Pair<Long, Int>>()   // 최근 30초의 (시각, 한 개수) — 기억해 둔 것을 순식간에 넘긴 부분이 어림을 흐리지 않게
         bg.execute {
-            val r = try { Result.success(Dups.scan(this, pf.bool("dup_small", true), pf.bool("dup_edit", true), pf.bool("dup_phone", true), { stop }) { p ->
+            val r = try { Result.success(Dups.scan(this, pf.bool("dup_small", true), pf.bool("dup_edit", true), false, { stop }) { p ->
                 synchronized(win) {   // 여러 비교 스레드가 함께 부름
                     val now = System.currentTimeMillis()
                     if (p.stage != stName) { stName = p.stage; stAt = now; win.clear() }
@@ -219,7 +216,7 @@ class DupActivity : Activity() {
     private fun update() {
         val drop = groups.flatMap { it.drop }
         val bytes = drop.sumOf { it.it.size }
-        summary.text = "${groups.size}묶음 · 정확한 중복 ${groups.count { it.kind == "same" }} · 줄인 사본 ${groups.count { it.kind == "small" }} · 정보만 다른 것 ${groups.count { it.kind == "edit" }} · 휴대폰 안 ${groups.count { it.kind == "phone" }}  — 지울 것: ${StatusBadge.kinds(drop.count { !it.it.video }, drop.count { it.it.video })}  — 누르면 남김/지움이 바뀜"
+        summary.text = "${groups.size}묶음 · 정확한 중복 ${groups.count { it.kind == "same" }} · 줄인 사본 ${groups.count { it.kind == "small" }} · 정보만 다른 것 ${groups.count { it.kind == "edit" }}  — 지울 것: ${StatusBadge.kinds(drop.count { !it.it.video }, drop.count { it.it.video })}  — 누르면 남김/지움이 바뀜"
         go.text = if (drop.isEmpty()) "지울 것 없음" else "모두 ${drop.size}개 지우기 (${Fmt.size(bytes)})"
         go.isEnabled = drop.isNotEmpty(); byFolder.isEnabled = drop.isNotEmpty()
         adapter.notifyDataSetChanged()

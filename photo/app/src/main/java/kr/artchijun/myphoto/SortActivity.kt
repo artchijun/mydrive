@@ -116,10 +116,8 @@ class SortActivity : Activity() {
     private fun pickFolders(title: String, pre: List<String>, onOk: (List<String>) -> Unit) {
         val fs = (st.folders + pre).toSortedSet(compareBy { it.lowercase() }).toList()
         val on = BooleanArray(fs.size) { fs[it] in pre }
-        AlertDialog.Builder(this).setTitle(title)
-            .setMultiChoiceItems(fs.map { it.trimEnd('/').removePrefix("DCIM/") }.toTypedArray(), on) { _, i, v -> on[i] = v }
-            .setPositiveButton("정하기") { _, _ -> val sel = fs.filterIndexed { i, _ -> on[i] }; if (sel.isEmpty()) toast("폴더를 하나 넘게 고르세요") else onOk(sel) }
-            .setNegativeButton("그만", null).show()
+        Sheet.multi(this, ui, title, fs.map { Sheet.Opt(it.trimEnd('/').removePrefix("DCIM/")) }, on, "정하기") { o ->
+            val sel = fs.filterIndexed { i, _ -> o[i] }; if (sel.isEmpty()) toast("폴더를 하나 넘게 고르세요") else onOk(sel) }
     }
 
     // ---------- 권한 ----------
@@ -232,11 +230,10 @@ class SortActivity : Activity() {
         val rules = Sort.places(this, 1)
         body.addView(card(*(rules.map { r ->
             item("${r.name.ifEmpty { "이름 모를 곳" }} → " + r.folders.joinToString(" / ") { Learn.leaf(it) }, "둘레 1.5km — 누르면 폴더·이름 고치기, 지우기") {
-                AlertDialog.Builder(this).setTitle(r.name.ifEmpty { "이 곳" }).setItems(arrayOf("폴더 고치기", "이름 바꾸기", "규칙 지우기")) { _, k ->
-                    if (k == 1) renamePlace(r)
-                    else if (k == 0) pickFolders("이 곳 사진을 넣을 폴더", r.folders) { sel -> Sort.setRule(this, r.id, sel); toast("고쳤습니다 — 살펴보기를 누르면 맞춰 제안합니다"); build() }
-                    else { Sort.dropRule(this, r.id); toast("지웠습니다 (이 곳은 짝 후보로도 다시 묻지 않음)"); build() }
-                }.show()
+                Sheet.menu(this, ui, r.name.ifEmpty { "이 곳" }, listOf(Sheet.Section(null, listOf(
+                    Sheet.Item("폴더 고치기", "이 곳 사진을 넣을 폴더 고르기", "newfolder") { pickFolders("이 곳 사진을 넣을 폴더", r.folders) { sel -> Sort.setRule(this, r.id, sel); toast("고쳤습니다 — 살펴보기를 누르면 맞춰 제안합니다"); build() } },
+                    Sheet.Item("이름 바꾸기", null, "edit") { renamePlace(r) },
+                    Sheet.Item("규칙 지우기", "이 곳은 짝 후보로도 다시 묻지 않음", "trash", red = true) { Sort.dropRule(this, r.id); toast("지웠습니다 (이 곳은 짝 후보로도 다시 묻지 않음)"); build() }))))
             }
         } + item("＋ 규칙 더하기", "사진 하나를 고르면 그 사진을 찍은 곳(둘레 1.5km)에 폴더를 짝지어 둡니다", ui.accent) {
             @Suppress("DEPRECATION") try { startActivityForResult(Intent(Intent.ACTION_PICK, MediaStore.Images.Media.EXTERNAL_CONTENT_URI), 21) } catch (e: Exception) { toast("사진 고르기를 열지 못했습니다") }
@@ -410,16 +407,15 @@ class SortActivity : Activity() {
             if (keep.isChecked && g.rule > 0) Sort.addRuleFolder(this, g.rule, f)
             Sort.pickDay(this, ids, f); reload()
         }
-        AlertDialog.Builder(this).setTitle("어느 폴더로? (${n(ids.size)}장)")
-            .setView(ui.col(keep).apply { setPadding(ui.dp(20), ui.dp(4), ui.dp(20), 0) })
-            .setItems((listOf("＋ 새 폴더 만들기") + fs.map { it.trimEnd('/').removePrefix("DCIM/") }).toTypedArray()) { _, k ->
-                if (k > 0) { apply(fs[k - 1]); return@setItems }
+        Sheet.choose(this, ui, "어느 폴더로? (${n(ids.size)}장)", listOf(Sheet.Opt("＋ 새 폴더 만들기", sub = "DCIM 아래에")) + fs.map { Sheet.Opt(it.trimEnd('/').removePrefix("DCIM/")) },
+            top = ui.col(keep).apply { setPadding(ui.dp(16), 0, ui.dp(20), ui.dp(4)) }) { k ->
+                if (k > 0) { apply(fs[k - 1]); return@choose }
                 val e = ui.input("폴더 이름", SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(Date(g.entries.firstOrNull { it.id in ids }?.taken ?: g.from)) + " ")
                 AlertDialog.Builder(this).setTitle("새 폴더").setMessage("DCIM 아래에 만듭니다 (옮길 때 생김)")
                     .setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
                     .setPositiveButton("정하기") { _, _ -> val f = Learn.clean(e.text.toString()); if (f.isEmpty()) toast("폴더 이름을 적어 주세요") else apply("DCIM/$f/") }
                     .setNegativeButton("그만", null).show()
-            }.setNegativeButton("그만", null).show()
+            }
     }
 
     /** 크게 보기: 두 손가락·두 번 눌러 키움, 옆으로 밀면 그날 앞·뒤 사진, 위에 지금 자리 */
@@ -469,17 +465,16 @@ class SortActivity : Activity() {
                 .setNegativeButton("그만", null).show()
         }
         val names = fs.map { it.trimEnd('/').removePrefix("DCIM/") }
-        val items = if (g.isNew) listOf("✎ 새 폴더 이름 바꾸기") + names else names + "＋ 새 폴더 만들기"
-        AlertDialog.Builder(this).setTitle("어느 폴더로 옮길까요? (${n(g.entries.size)}장)")
-            .setItems(items.toTypedArray()) { _, k ->
-                if (g.isNew) { if (k == 0) rename() else moveGroup(g, fs[k - 1]); return@setItems }
+        val items = if (g.isNew) listOf(Sheet.Opt("✎ 새 폴더 이름 바꾸기")) + names.map { Sheet.Opt(it) } else names.map { Sheet.Opt(it) } + Sheet.Opt("＋ 새 폴더 만들기", sub = "DCIM 아래에")
+        Sheet.choose(this, ui, "어느 폴더로 옮길까요? (${n(g.entries.size)}장)", items) { k ->
+                if (g.isNew) { if (k == 0) rename() else moveGroup(g, fs[k - 1]); return@choose }
                 if (k < fs.size) moveGroup(g, fs[k]) else {
                     val e = ui.input("폴더 이름", SimpleDateFormat("yyyyMMdd", Locale.KOREA).format(Date(g.from)) + " ")
                     AlertDialog.Builder(this).setTitle("새 폴더").setView(ui.col(e).apply { setPadding(ui.dp(20), ui.dp(8), ui.dp(20), 0) })
                         .setPositiveButton("만들고 옮기기") { _, _ -> val f = Learn.clean(e.text.toString()); if (f.isEmpty()) toast("폴더 이름을 적어 주세요") else moveGroup(g, "DCIM/$f/") }
                         .setNegativeButton("그만", null).show()
                 }
-            }.show()
+            }
     }
 
     // ---------- 곳 규칙 더하기 (사진 고르기) ----------
@@ -546,9 +541,7 @@ class SortActivity : Activity() {
                 val all = try { Sort.allFolders(this) } catch (e: Exception) { emptyList() }.filter { it.first !in srcs }
                 runOnUiThread {
                     if (all.isEmpty()) { toast("더할 폴더가 없습니다"); return@runOnUiThread }
-                    AlertDialog.Builder(this).setTitle("정리할 폴더 더하기")
-                        .setItems(all.map { "${it.first.trimEnd('/')}   (${n(it.second)}장)" }.toTypedArray()) { _, k -> st.sources = srcs + all[k].first; build() }
-                        .setNegativeButton("그만", null).show()
+                    Sheet.choose(this, ui, "정리할 폴더 더하기", all.map { Sheet.Opt(it.first.trimEnd('/'), "${n(it.second)}장") }) { k -> st.sources = srcs + all[k].first; build() }
                 }
             }
         }).toTypedArray()))

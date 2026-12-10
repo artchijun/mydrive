@@ -98,7 +98,10 @@ class BackupListActivity : Activity() {
         if (canEx.isNotEmpty()) opts += "백업에서 빼기 — 휴대폰에는 그대로, 올리지 않음 (${canEx.size}개)" to {
             Backup.exclude(this, canEx.map { it.key }); Backup.log(this, "백업에서 뺌: ${canEx.size}개"); done("${canEx.size}개를 백업에서 뺐습니다 (올리던 것은 멈춤)") }
         if (notBacked.isNotEmpty()) opts += "휴대폰에서 지우기 — 아직 서버에 없음, 휴대폰 휴지통으로 (${notBacked.size}개)" to { trashNotBacked(notBacked) }
-        android.app.AlertDialog.Builder(this).setTitle("고른 ${picked.size}개").setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()
+        // 글 '제목 — 설명 (N개)' 을 제목·설명으로 나눠 시트에
+        Sheet.menu(this, ui, "고른 ${picked.size}개", listOf(Sheet.Section(null, opts.map { (t, f) ->
+            val main = t.substringBefore(" — "); val sub = t.substringAfter(" — ", "").ifEmpty { null }
+            Sheet.Item(main, sub, if ("지우기" in main) "trash" else if ("빼기" in main) "close" else "upload", red = "지우기" in main) { f() } })))
     }
     private fun done(msg: String) { Toast.makeText(this, msg, Toast.LENGTH_SHORT).show(); sel.clear(); onSel(); load() }
 

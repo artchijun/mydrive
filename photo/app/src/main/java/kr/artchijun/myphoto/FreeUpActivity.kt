@@ -267,12 +267,12 @@ class FreeUpActivity : Activity() {
         filters.addView(row("사용자 지정", null, radio(custom)) { pf.putBool("fu_custom", true); buildFilters(); refresh() })
         if (!custom) return
         filters.addView(row("시간 범위", ages.firstOrNull { it.first == ageDays }?.second ?: "${ageDays}일 초과", null) {
-            AlertDialog.Builder(this).setTitle("시간 범위 (찍은 지 얼마나 지난 것)").setSingleChoiceItems(ages.map { it.second }.toTypedArray(), ages.indexOfFirst { it.first == ageDays }) { d, i ->
-                pf.putInt("fu_age", ages[i].first); d.dismiss(); buildFilters(); refresh() }.show()
+            Sheet.choose(this, ui, "시간 범위 (찍은 지 얼마나 지난 것)", ages.map { it.second }, ages.indexOfFirst { it.first == ageDays }) { i ->
+                pf.putInt("fu_age", ages[i].first); buildFilters(); refresh() }
         })
         filters.addView(row("파일 크기", sizes.firstOrNull { it.first == minMb }?.second ?: "${minMb}MB 초과", null) {
-            AlertDialog.Builder(this).setTitle("파일 크기").setSingleChoiceItems(sizes.map { it.second }.toTypedArray(), sizes.indexOfFirst { it.first == minMb }) { d, i ->
-                pf.putLong("fu_size", sizes[i].first); d.dismiss(); buildFilters(); refresh() }.show()
+            Sheet.choose(this, ui, "파일 크기", sizes.map { it.second }, sizes.indexOfFirst { it.first == minMb }) { i ->
+                pf.putLong("fu_size", sizes[i].first); buildFilters(); refresh() }
         })
 
     }

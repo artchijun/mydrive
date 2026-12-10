@@ -65,11 +65,11 @@ class SettingsActivity : Activity() {
         val themes = arrayOf("어둡게 (기본)", "밝게", "휴대폰 설정 따름")
         body.addView(card(
             item("테마", themes[pf.int("theme", 0)]) {
-                AlertDialog.Builder(this).setTitle("테마").setSingleChoiceItems(themes, pf.int("theme", 0)) { d, i -> pf.putInt("theme", i); d.dismiss(); recreate() }.show()
+                Sheet.choose(this, ui, "테마", themes.toList(), pf.int("theme", 0)) { i -> pf.putInt("theme", i); recreate() }
             },
             item("한 줄 사진 수", "${pf.int("cols", 4)}칸 — 사진 화면에서 두 손가락으로 오므리거나 벌려도 바뀜") {
                 val opts = arrayOf("3", "4", "5", "6", "7", "8")
-                AlertDialog.Builder(this).setTitle("한 줄 사진 수").setSingleChoiceItems(opts, pf.int("cols", 4) - 3) { d, i -> pf.putInt("cols", i + 3); d.dismiss(); build() }.show()
+                Sheet.choose(this, ui, "한 줄 사진 수", opts.map { it + "칸" }, pf.int("cols", 4) - 3) { i -> pf.putInt("cols", i + 3); build() }
             },
             item("썸네일 캐시 비우기", "휴대폰에 저장해 둔 작은 그림 (${Fmt.size(Thumbs.diskSize(this))}) — 다시 볼 때 새로 받음") { Thumbs.clear(this); build() },
         ))
