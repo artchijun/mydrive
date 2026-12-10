@@ -42,6 +42,7 @@ class SortActivity : Activity() {
     private val bg = Executors.newSingleThreadExecutor()
     private val thumbs = Executors.newFixedThreadPool(3)
     private val STRIP = 10   // 사진 줄에 넣는 칸 수
+    private val openStrips = HashSet<Long>()   // '모두 보기'로 펼친 사진 줄 (첫 사진 번호)
     @Volatile private var gen = 0   // 화면을 다시 그릴 때마다 +1 (예전 칸의 썸네일 읽기는 건너뜀)
     private var busy: String? = null          // 살펴보는 중·옮기는 중일 때 위에 보이는 글
     private var groups: List<Sort.Group> = emptyList()
@@ -381,8 +382,9 @@ class SortActivity : Activity() {
         val gap = ui.dp(5)
         val size = ((resources.displayMetrics.widthPixels - ui.dp(64 + 24)) / 4.35).toInt()
         val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        // 앞 10장만 칸으로 (많은 묶음도 빠르게) — 나머지는 끝의 '+N장' 칸을 눌러 크게 보기로 넘겨 봄
-        l.take(STRIP).forEachIndexed { i, e ->
+        // 앞 10장만 칸으로 (많은 묶음도 빠르게) — 끝의 '+N장 모두 보기'를 누르면 그 자리에서 나머지 칸도 붙임 (다시 그려도 펼친 채로)
+        val key = l.firstOrNull()?.id ?: 0L
+        fun cellOf(i: Int, e: Sort.Entry): View {
             val cell = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap } }
             cell.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true; contentDescription = e.name; thumb(this, e.uri)
                 setOnClickListener { onTap(i) } }, FrameLayout.LayoutParams(-1, -1))
@@ -391,11 +393,17 @@ class SortActivity : Activity() {
                 background = ui.round(0xAA000000.toInt(), 12); contentDescription = "이 사진 빼기"
                 setOnClickListener { Sort.dismiss(this@SortActivity, listOf(e.id)); toast("${e.name} 뺌 (그대로 둠)"); reload() }
             }, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), android.view.Gravity.TOP or android.view.Gravity.END).apply { topMargin = ui.dp(3); rightMargin = ui.dp(3) })
-            r.addView(cell)
+            return cell
         }
-        if (l.size > STRIP) r.addView(TextView(this).apply {
-            text = "+${n(l.size - STRIP)}장\n모두 보기"; textSize = 13f; setTextColor(ui.text); gravity = android.view.Gravity.CENTER
-            background = ui.press(ui.round(ui.panel2, 6, ui.line), 6); setOnClickListener { onTap(STRIP) }
+        val shown = if (key in openStrips) l.size else minOf(STRIP, l.size)
+        for (i in 0 until shown) r.addView(cellOf(i, l[i]))
+        if (shown < l.size) r.addView(TextView(this).apply {
+            text = "+${n(l.size - shown)}장\n모두 보기"; textSize = 13f; setTextColor(ui.text); gravity = android.view.Gravity.CENTER
+            background = ui.press(ui.round(ui.panel2, 6, ui.line), 6)
+            setOnClickListener { v ->   // 이 칸을 빼고 나머지 사진 칸을 붙임 (썸네일은 보이는 대로 차례로 읽음)
+                openStrips += key; r.removeView(v)
+                for (i in shown until l.size) r.addView(cellOf(i, l[i]))
+            }
         }, LinearLayout.LayoutParams(size, size).apply { leftMargin = gap })
         return android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(r) }
     }
