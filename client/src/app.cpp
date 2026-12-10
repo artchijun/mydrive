@@ -1822,7 +1822,12 @@ static void InstallWinFsp(HWND h) {
             std::string u = a.value("browser_download_url", std::string());
             if (u.size() > 4 && u.compare(u.size() - 4, 4, ".msi") == 0 && u.rfind("https://github.com/winfsp/winfsp/releases/download/", 0) == 0) { url = u; break; }
         }
-        std::wstring msi = g_dataDir + L"\\winfsp-setup.msi";
+        // 관리자 권한으로 도는 설치기가 읽고 기록을 쓸 수 있게 공용 폴더에 둠 (Mydrive 데이터 폴더에선 1622 로 실패)
+        wchar_t pub[MAX_PATH] = L"C:\\Users\\Public";
+        GetEnvironmentVariableW(L"PUBLIC", pub, MAX_PATH);
+        std::wstring wdir = std::wstring(pub) + L"\\Mydrive-WinFsp";
+        CreateDirectoryW(wdir.c_str(), nullptr);
+        std::wstring msi = wdir + L"\\winfsp-setup.msi", mlog = wdir + L"\\install.log";
         if (url.empty()) err = L"WinFsp 설치 파일을 찾지 못했습니다" + (r.ok() ? std::wstring() : L" (" + W(r.error.empty() ? std::to_string(r.status) : r.error) + L")");
         else {
             Http dl(L"https://github.com", ""); dl.plain = true;
@@ -1830,10 +1835,16 @@ static void InstallWinFsp(HWND h) {
             if (!d.ok()) err = L"WinFsp 설치 파일을 받지 못했습니다 (" + W(d.error.empty() ? std::to_string(d.status) : d.error) + L")";
             else {
                 SetFileAttributesW(msi.c_str(), FILE_ATTRIBUTE_NORMAL);
-                std::wstring args = L"/i \"" + msi + L"\" /passive";
-                SHELLEXECUTEINFOW se{sizeof se}; se.fMask = SEE_MASK_NOCLOSEPROCESS; se.lpFile = L"msiexec.exe"; se.lpParameters = args.c_str(); se.nShow = SW_SHOWNORMAL;
-                if (!ShellExecuteExW(&se)) err = L"WinFsp 설치를 시작하지 못했습니다";
-                else if (se.hProcess) { WaitForSingleObject(se.hProcess, INFINITE); CloseHandle(se.hProcess); }
+                std::wstring args = L"/i \"" + msi + L"\" /passive /l*v \"" + mlog + L"\"";
+                // 처음부터 관리자 권한으로 (runas) — 설치 중간에 권한을 올리다 실패하는 일을 막음
+                SHELLEXECUTEINFOW se{sizeof se}; se.fMask = SEE_MASK_NOCLOSEPROCESS; se.lpVerb = L"runas"; se.lpFile = L"msiexec.exe"; se.lpParameters = args.c_str(); se.nShow = SW_SHOWNORMAL;
+                if (!ShellExecuteExW(&se)) err = GetLastError() == ERROR_CANCELLED ? L"관리자 승인을 하지 않아 설치하지 않았습니다" : L"WinFsp 설치를 시작하지 못했습니다";
+                else if (se.hProcess) {
+                    WaitForSingleObject(se.hProcess, INFINITE);
+                    DWORD code = 0; GetExitCodeProcess(se.hProcess, &code); CloseHandle(se.hProcess);
+                    if (code == 1602) err = L"설치를 취소했습니다";
+                    else if (code != 0 && code != 3010) err = L"WinFsp 설치가 실패했습니다 (오류 " + std::to_wstring(code) + L")\n자세한 기록: " + mlog;
+                }
                 DeleteFileW(msi.c_str());
             }
         }
