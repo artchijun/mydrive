@@ -249,6 +249,9 @@ object Backup {
         return p.trimEnd('/')
     }
 
+    /** 이 휴대폰 파일이 백업되는 서버 폴더 경로 ("/JUN PHONE/DCIM/Camera") — 루트를 정하지 않았으면 null */
+    fun dirOf(st: Settings, p: Library.Phone): String? = if (st.root.isEmpty()) null else target(st, p.rel, p.taken)
+
     private class Row(val key: Long, val video: Boolean, val rel: String, val name: String, val size: Long, val mtime: Long, val taken: Long, val tries: Int)
 
     /**

@@ -10,15 +10,18 @@ import java.security.MessageDigest
  *   1) 정확한 중복: 크기와 찍은 시각이 같고, 파일 앞부분(큰 파일은 가운데·뒷부분도) 64KB 내용까지 같은 것 (내용 비교는 후보만 조금 받아서)
  *   2) 작게 줄인 사본: 찍은 시각이 같고 가로세로 비율이 같은데 해상도가 다른 것 (카톡 등으로 줄어든 사본)
  *      — 같은 초에 찍은 다른 사진(연속 촬영)이 섞이지 않게 작은 미리보기의 그림 지문(dHash)까지 같은 것만
- *   3) 같은 사진의 다른 판: 이름과 찍은 시각이 같고 비율이 같은(돌린 것 포함) 사진 — 편집본·다시 저장한 것. 그림 지문까지 같은 것만
- *      — 기본으로 먼저 들어온 것(원본)을 남김
+ *   3) 정보만 다른 같은 사진: 이름과 찍은 시각(시간대 때문에 몇 시간 어긋난 것 포함)이 같고 비율이 같은 사진 — 그림 지문까지 같은 것만
+ *      (예: 예전 폰 백업과 지금 폰 백업이 EXIF 정보만 조금 달라 크기가 몇 바이트 다른 것, 편집본)
+ *   어느 묶음이든 휴대폰 사진의 짝(휴대폰과 같은 폴더에 있는 것)을 가장 먼저 남김 — 서버 맞추기와 어긋나지 않게
+ *   정보만 다른 것은 그다음 먼저 들어온 것(원본)을 남김
  *   남길 것 고르기: 사람이 순서를 정한 규칙을 차례로 적용 (선호 폴더 · 해상도 · 파일 크기 · 이름 · 날짜)
  */
 object Dups {
     class Entry(val it: Item, var path: String = "") {   // path: 폴더 경로 ("/JUN PHONE/DCIM/Camera")
+        var pair = false   // 휴대폰 사진의 짝: 같은 이름의 휴대폰 파일이 백업되는 바로 그 폴더에 있는 것
         val full get() = "$path/${it.name}"
     }
-    class Group(val kind: String, val entries: List<Entry>) {   // kind: "same" 정확한 중복 · "small" 줄인 사본 · "edit" 같은 사진의 다른 판
+    class Group(val kind: String, val entries: List<Entry>) {   // kind: "same" 정확한 중복 · "small" 줄인 사본 · "edit" 정보만 다른 같은 사진
         val keep = HashSet<Long>()   // 남길 사진 id
         val drop get() = entries.filter { it.it.id !in keep }
     }
@@ -71,6 +74,7 @@ object Dups {
         fun messy(e: Entry) = if (copyMark.containsMatchIn(e.it.name)) 1 else 0
         fun stem(e: Entry) = e.it.name.substringBeforeLast('.').length
         return Comparator { a, b ->
+            if (a.pair != b.pair) return@Comparator if (a.pair) -1 else 1   // 휴대폰 사진의 짝을 먼저
             for (r in rs) {
                 val c = when (r.key) {
                     "folder" -> prefRank(a).compareTo(prefRank(b))
@@ -92,8 +96,8 @@ object Dups {
     /** 규칙대로 묶음마다 하나만 남김 */
     fun decide(ctx: Context, groups: List<Group>, prefOverride: List<String>? = null) {
         val cmp = comparator(ctx, prefOverride)
-        // 다른 판: 원본(먼저 들어온 것)을 먼저, 같으면 규칙대로
-        val orig = Comparator<Entry> { a, b -> a.it.indexed.compareTo(b.it.indexed) }.then(cmp)
+        // 정보만 다른 것: 휴대폰 짝 → 원본(먼저 들어온 것) → 규칙
+        val orig = Comparator<Entry> { a, b -> if (a.pair != b.pair) (if (a.pair) -1 else 1) else a.it.indexed.compareTo(b.it.indexed) }.then(cmp)
         for (g in groups) { g.keep.clear(); g.keep += g.entries.minWith(if (g.kind == "edit") orig else cmp).it.id }
     }
 
@@ -210,7 +214,7 @@ object Dups {
                 for (f in fs) { if (stop()) return emptyList(); f.get()?.let { groups += it } }
             } finally { pool2.shutdownNow() }
         }
-        // 4) 같은 사진의 다른 판: 이름·찍은 시각이 같고 비율이 같은(돌린 것 포함) 것 — 그림 지문까지 같아야 함
+        // 4) 정보만 다른 같은 사진: 이름·찍은 시각이 같고 비율이 같은(돌린 것 포함) 것 — 그림 지문까지 같아야 함
         if (edit) {
             val taken = groups.flatMap { g -> g.entries.map { it.it.id } }.toHashSet()
             val ratio = { i: Item -> maxOf(i.w, i.h).toDouble() / minOf(i.w, i.h) }
@@ -232,7 +236,7 @@ object Dups {
                     // 돌린 판(가로세로가 바뀐 것)은 그림을 돌려 견줌
                     val same = if (ga == null) emptyList() else twins.filter { t -> picGrid(ctx, ns, t)?.let { g ->
                         if ((t.w > t.h) == (first.w > first.h)) samePic(ga, g) else samePic(ga, turn(g, true)) || samePic(ga, turn(g, false)) } ?: false }
-                    progress(Progress("다른 판: 그림이 같은지 확인 중", done3.incrementAndGet(), cands.size))
+                    progress(Progress("정보만 다른 같은 사진: 그림이 같은지 확인 중", done3.incrementAndGet(), cands.size))
                     if (same.isEmpty()) null else Group("edit", (listOf(first) + same).map { Entry(it) })
                 } }
                 for (f in fs) { if (stop()) return emptyList(); f.get()?.let { groups += it } }
@@ -249,8 +253,17 @@ object Dups {
             paths[f] = try { ph.folder(ns, f).path } catch (e: Exception) { "?" }
         }
         groups.forEach { g -> g.entries.forEach { it.path = paths[it.it.folderId] ?: "?" } }
+        markPairs(ctx, groups)
         decide(ctx, groups)
         return groups.sortedByDescending { g -> g.drop.sumOf { it.it.size } }
+    }
+
+    /** 휴대폰 사진의 짝 표시: 같은 이름의 휴대폰 파일이 백업되는 폴더에 있는 서버 사진 */
+    private fun markPairs(ctx: Context, groups: List<Group>) {
+        val st = Backup.Settings(ctx)
+        val dirs = HashMap<String, HashSet<String>>()   // 이름 → 백업 폴더들 (소문자)
+        for (p in Library.phone(ctx, force = true)) Backup.dirOf(st, p)?.let { dirs.getOrPut(p.name.lowercase()) { HashSet() } += it.lowercase() }
+        for (g in groups) for (e in g.entries) e.pair = dirs[e.it.name.lowercase()]?.contains(e.path.lowercase()) == true
     }
 
     /** 파일 앞 64KB (8MB 넘으면 가운데·뒤 64KB 도) 의 해시 (원본 받기를 Range 로 조금만) */

@@ -76,13 +76,13 @@ class DupActivity : Activity() {
         bottomBar().visibility = View.GONE
         val small = CheckBox(this).apply { text = "작게 줄인 사본도 찾기 (찍은 시각과 그림이 같고 해상도만 작은 것)"; setTextColor(ui.text); isChecked = pf.bool("dup_small", true)
             setOnCheckedChangeListener { _, b -> pf.putBool("dup_small", b) } }
-        val edit = CheckBox(this).apply { text = "같은 사진의 다른 판도 찾기 (이름·찍은 시각·그림이 같은 편집본·다시 저장한 것, 원본을 남김)"; setTextColor(ui.text); isChecked = pf.bool("dup_edit", true)
+        val edit = CheckBox(this).apply { text = "정보만 다른 같은 사진도 찾기 (이름·찍은 시각·그림은 같은데 파일 정보가 조금 달라 크기가 다른 것)"; setTextColor(ui.text); isChecked = pf.bool("dup_edit", true)
             setOnCheckedChangeListener { _, b -> pf.putBool("dup_edit", b) } }
         val rules = Dups.rules(this).filter { it.on }.mapIndexed { i, r -> "${i + 1}. " + Dups.ruleNames[r.key] + (if (r.key == "folder") " (" + Dups.preferred(this).filter { it != Dups.REST }.take(3).joinToString(" > ") { it.trimStart('/') }.ifEmpty { "아직 안 정함" } + (if (Dups.preferred(this).count { it != Dups.REST } > 3) " …" else "") + ")" else "") }
         val col = ui.col(
             ui.label("시놀로지 공유 공간에서 중복을 찾습니다", 16f, ui.text, bold = true),
             scopeBox(),
-            ui.label("• 정확한 중복: 크기·찍은 시각이 같고 파일 내용(앞·가운데·뒤 일부)까지 같은 것\n• 줄인 사본: 같은 사진을 메신저 등으로 줄여 저장한 것 (작은 미리보기를 견줘 그림이 같은 것만)\n• 다른 판: 이름·찍은 시각이 같은 편집본이나 다시 저장한 것 (원본을 남김)\n찾기만 하고 바로 지우지 않습니다. 묶음마다 남길 것을 보여 드리고, 바꾼 뒤 [지우기]를 누를 때 지웁니다.", 13.5f, ui.sub).apply { layoutParams = ui.lp(top = 8) },
+            ui.label("• 정확한 중복: 크기·찍은 시각이 같고 파일 내용(앞·가운데·뒤 일부)까지 같은 것\n• 줄인 사본: 같은 사진을 메신저 등으로 줄여 저장한 것 (작은 미리보기를 견줘 그림이 같은 것만)\n• 정보만 다른 같은 사진: 예전 폰 백업처럼 그림은 같은데 파일 정보(EXIF)만 조금 다른 것\n어느 묶음이든 휴대폰 사진의 짝(휴대폰과 같은 폴더에 있는 것)을 먼저 남깁니다.\n찾기만 하고 바로 지우지 않습니다. 묶음마다 남길 것을 보여 드리고, 바꾼 뒤 [지우기]를 누를 때 지웁니다.", 13.5f, ui.sub).apply { layoutParams = ui.lp(top = 8) },
             small.apply { layoutParams = ui.lp(top = 14) },
             edit.apply { layoutParams = ui.lp(top = 6) },
             ui.label("남길 것 고르는 규칙 (위에서부터)", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(top = 18) },
@@ -212,7 +212,7 @@ class DupActivity : Activity() {
     private fun update() {
         val drop = groups.flatMap { it.drop }
         val bytes = drop.sumOf { it.it.size }
-        summary.text = "${groups.size}묶음 · 정확한 중복 ${groups.count { it.kind == "same" }} · 줄인 사본 ${groups.count { it.kind == "small" }} · 다른 판 ${groups.count { it.kind == "edit" }}  — 지울 것: ${StatusBadge.kinds(drop.count { !it.it.video }, drop.count { it.it.video })}  — 누르면 남김/지움이 바뀜"
+        summary.text = "${groups.size}묶음 · 정확한 중복 ${groups.count { it.kind == "same" }} · 줄인 사본 ${groups.count { it.kind == "small" }} · 정보만 다른 것 ${groups.count { it.kind == "edit" }}  — 지울 것: ${StatusBadge.kinds(drop.count { !it.it.video }, drop.count { it.it.video })}  — 누르면 남김/지움이 바뀜"
         go.text = if (drop.isEmpty()) "지울 것 없음" else "모두 ${drop.size}개 지우기 (${Fmt.size(bytes)})"
         go.isEnabled = drop.isNotEmpty(); byFolder.isEnabled = drop.isNotEmpty()
         adapter.notifyDataSetChanged()
@@ -233,7 +233,7 @@ class DupActivity : Activity() {
                 setOnClickListener { deleteEntries(g.drop, "이 묶음에서 ${g.drop.size}개를 지울까요?", "이 묶음의 '남김' 사진은 그대로 둡니다.") }
             }
             return ui.col(
-                ui.row(ui.label((when (g.kind) { "same" -> "정확한 중복"; "edit" -> "같은 사진의 다른 판"; else -> "줄인 사본" }) + (if (g.entries.any { it.it.video }) " · 동영상" else "") + " · ${g.entries.size}개 · 지울 것 ${Fmt.size(g.drop.sumOf { it.it.size })}", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) },
+                ui.row(ui.label((when (g.kind) { "same" -> "정확한 중복"; "edit" -> "같은 사진 · 정보만 다름"; else -> "줄인 사본" }) + (if (g.entries.any { it.it.video }) " · 동영상" else "") + " · ${g.entries.size}개 · 지울 것 ${Fmt.size(g.drop.sumOf { it.it.size })}", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) },
                     one).apply { setPadding(ui.dp(14), ui.dp(8), ui.dp(4), ui.dp(2)) },
                 HorizontalScrollView(this@DupActivity).apply { isHorizontalScrollBarEnabled = false; addView(row) },
             )
@@ -280,28 +280,69 @@ class DupActivity : Activity() {
         deleteEntries(drop, "${drop.size}개를 지울까요?", "묶음마다 '남김' 표시한 사진은 그대로 둡니다.")
     }
 
-    /** 폴더별로 지우기: '지움'이 들어 있는 폴더를 나열 → 고른 폴더에 있는 '지움'만 지움 */
+    /**
+     * 폴더별로 지우기: '지움'이 들어 있는 폴더를 맨 위 폴더별로 묶어 한 줄씩 보여 줌 → 고른 폴더에 있는 '지움'만 지움
+     *   맨 위 폴더를 고르면 그 안 모두, ▸ 를 누르면 하위 폴더를 하나씩 고름. 고른 장수·크기는 위와 버튼에 바로
+     */
     private fun pickFolders() {
         val drop = groups.flatMap { it.drop }
         if (drop.isEmpty()) return
-        val byDir = drop.groupBy { it.path.ifEmpty { "/" } }.entries.sortedWith(compareByDescending<Map.Entry<String, List<Dups.Entry>>> { it.value.size }.thenBy { it.key })
-        val names = byDir.map { (d, l) -> d.trimStart('/').ifEmpty { "(맨 위)" } + "\n" + "${l.size}개 · ${Fmt.size(l.sumOf { it.it.size })}" }.toTypedArray()
-        val on = BooleanArray(names.size)
+        val byDir = drop.groupBy { it.path.ifEmpty { "/" } }
+        val root = "/" + Backup.Settings(this).root.trim('/')
+        fun short(d: String) = (if (root.length > 1 && (d.equals(root, true) || d.startsWith("$root/", true))) d.substring(root.length) else d).trim('/').ifEmpty { "(맨 위)" }
+        fun n(ds: Collection<String>) = ds.sumOf { byDir.getValue(it).size }
+        fun bytes(ds: Collection<String>) = ds.sumOf { d -> byDir.getValue(d).sumOf { it.it.size } }
+        fun info(ds: Collection<String>) = (if (ds.size > 1) "${ds.size}곳 · " else "") + "${n(ds)}장 · ${Fmt.size(bytes(ds))}"
+        // 맨 위 폴더별 묶음 (지울 것이 많은 곳부터)
+        val tops = byDir.keys.groupBy { short(it).substringBefore('/') }.entries
+            .map { it.key to it.value.sortedByDescending { d -> byDir.getValue(d).size } }.sortedByDescending { n(it.second) }
+        val sel = HashSet<String>(); val open = HashSet<String>()
+        val list = ui.col()
+        val sum = ui.label("", 13.5f, ui.text, bold = true)
+        val all = ui.label("모두 고르기", 13.5f, ui.accent, bold = true).apply { setPadding(ui.dp(10), ui.dp(6), 0, ui.dp(6)) }
         var dlg: AlertDialog? = null
-        fun refresh() {
-            val n = byDir.indices.filter { on[it] }.sumOf { byDir[it].value.size }
-            dlg?.getButton(AlertDialog.BUTTON_POSITIVE)?.apply { isEnabled = n > 0; text = if (n > 0) "${n}개 지우기" else "폴더를 고르세요" }
+        lateinit var draw: () -> Unit
+        fun line(state: Int, title: String, sub: String, indent: Int, arrow: String?, toggle: () -> Unit, expand: (() -> Unit)?): View {
+            val cb = CheckBox(this).apply { isChecked = state > 0; alpha = if (state == 1) 0.5f else 1f; isClickable = false }   // 1: 일부만
+            val t = ui.label(title, 15f, ui.text).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.START; layoutParams = ui.lp(0, weight = 1f) }
+            val i = ui.label(sub, 12.5f, ui.sub).apply { setPadding(ui.dp(8), 0, 0, 0) }
+            val r = ui.row(cb, t, i).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(ui.dp(indent), ui.dp(2), 0, ui.dp(2)); background = ui.press(null); setOnClickListener { toggle(); draw() } }
+            if (arrow == null) return r.apply { setPadding(ui.dp(indent), ui.dp(2), ui.dp(34), ui.dp(2)) }
+            val ar = ui.label(arrow, 16f, ui.sub).apply { gravity = Gravity.CENTER; background = ui.press(null); setOnClickListener { expand?.invoke(); draw() } }
+            return ui.row(r.apply { layoutParams = ui.lp(0, weight = 1f) }, ar.apply { layoutParams = LinearLayout.LayoutParams(ui.dp(34), ui.dp(44)) }).apply { gravity = Gravity.CENTER_VERTICAL }
         }
-        dlg = AlertDialog.Builder(this).setTitle("어느 폴더에서 지울까요?")
-            .setMultiChoiceItems(names, on) { _, w, c -> on[w] = c; refresh() }
+        draw = {
+            list.removeAllViews()
+            for ((top, ds) in tops) {
+                val on = ds.count { it in sel }
+                val single = ds.size == 1
+                list.addView(line(if (on == 0) 0 else if (on == ds.size) 2 else 1, if (single) short(ds[0]) else top, info(ds), 0,
+                    if (single) null else if (top in open) "▾" else "▸",
+                    { if (on == ds.size) sel.removeAll(ds.toSet()) else sel.addAll(ds) },
+                    { if (!open.remove(top)) open += top }))
+                if (!single && top in open) for (d in ds)
+                    list.addView(line(if (d in sel) 2 else 0, short(d).removePrefix("$top/").ifEmpty { "(이 폴더)" }, info(listOf(d)), 28, null,
+                        { if (!sel.remove(d)) sel += d }, null))
+            }
+            val k = n(sel)
+            sum.text = if (k == 0) "고른 곳 없음" else "고른 곳: ${k}장 · ${Fmt.size(bytes(sel))}"
+            all.text = if (sel.size == byDir.size) "모두 풀기" else "모두 고르기"
+            dlg?.getButton(AlertDialog.BUTTON_POSITIVE)?.apply { isEnabled = k > 0; text = if (k > 0) "${k}장 지우기" else "폴더를 고르세요" }
+        }
+        all.setOnClickListener { if (sel.size == byDir.size) sel.clear() else sel.addAll(byDir.keys); draw() }
+        val box = ui.col(
+            ui.row(sum.apply { layoutParams = ui.lp(0, weight = 1f) }, all).apply { gravity = Gravity.CENTER_VERTICAL },
+            ScrollView(this).apply { addView(list); layoutParams = ui.lp(top = 4) },
+        ).apply { setPadding(ui.dp(16), ui.dp(4), ui.dp(12), 0) }
+        dlg = AlertDialog.Builder(this).setTitle("어느 폴더에서 지울까요?").setView(box)
             .setPositiveButton("지우기") { _, _ ->
-                val pick = byDir.indices.filter { on[it] }
-                val sel = pick.flatMap { byDir[it].value }
-                deleteEntries(sel, "고른 폴더 ${pick.size}곳에서 ${sel.size}개를 지울까요?",
-                    "고른 폴더에 있는 '지움' 표시 사진만 지웁니다:\n" + pick.take(5).joinToString("\n") { "• " + byDir[it].key.trimStart('/') } + (if (pick.size > 5) "\n… 외 ${pick.size - 5}곳" else "") +
+                val pick = byDir.keys.filter { it in sel }.sortedByDescending { byDir.getValue(it).size }
+                val chosen = pick.flatMap { byDir.getValue(it) }
+                deleteEntries(chosen, "고른 폴더 ${pick.size}곳에서 ${chosen.size}장을 지울까요?",
+                    "고른 폴더에 있는 '지움' 표시 사진만 지웁니다:\n" + pick.take(5).joinToString("\n") { "• " + short(it) } + (if (pick.size > 5) "\n… 외 ${pick.size - 5}곳" else "") +
                         "\n\n같은 묶음의 '남김' 사진과 다른 폴더의 사진은 그대로 둡니다.")
             }.setNegativeButton("그만", null).create()
-        dlg.setOnShowListener { refresh() }
+        dlg.setOnShowListener { draw() }
         dlg.show()
     }
 
