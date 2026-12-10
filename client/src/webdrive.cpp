@@ -151,6 +151,38 @@ std::wstring RcloneExe(bool download, std::string* err) {
     return e;
 }
 static std::wstring RcloneConf() { return RcloneDir() + L"\\rclone.conf"; }
+// 원드라이브: rclone 의 드라이브 고르기는 개인 계정에서 숨은 보조 공간(b!…)을 골라
+// "ObjectHandle is Invalid" 로 끝없이 돌므로, 로그인(authorize)만 rclone 에 맡기고
+// 진짜 드라이브(/me/drive)는 직접 물어 설정에 씀
+static bool OneDriveCreate(const std::wstring& exe, const std::string& remote, const std::wstring& log, std::string* err) {
+    std::wstring cmd = L"\"" + exe + L"\" authorize onedrive";
+    {
+        std::string t = ReadTail(RcloneDir() + L"\\client-onedrive.txt", 4096);
+        std::string id = t.substr(0, t.find_first_of("\r\n")), rest = t.size() > id.size() ? t.substr(id.size()) : "";
+        size_t a = rest.find_first_not_of("\r\n"); std::string sec = a == std::string::npos ? "" : rest.substr(a, rest.find_first_of("\r\n", a) - a);
+        if (!id.empty()) cmd += L" " + W(id) + (sec.empty() ? L"" : L" " + W(sec));
+    }
+    DWORD rc = RunHidden(cmd, true, log, nullptr, 600000);
+    std::string out = ReadTail(log, 65536);
+    DeleteFileW(log.c_str());   // token 이 찍혀 있음
+    if (rc != 0) { if (err) *err = rc == (DWORD)-2 ? "10분 안에 로그인을 마치지 않음" : "로그인하지 못함: " + out.substr(out.size() > 300 ? out.size() - 300 : 0); return false; }
+    size_t b = out.find('{'), e = out.rfind('}');
+    json tok = b != std::string::npos && e > b ? json::parse(out.substr(b, e - b + 1), nullptr, false) : json();
+    if (!tok.is_object() || !tok.contains("access_token")) { if (err) *err = "로그인 결과(token)를 읽지 못함"; return false; }
+    Http g(L"https://graph.microsoft.com", tok.value("access_token", std::string()));
+    Resp r = g.Req(L"GET", "/v1.0/me/drive", {}, nullptr, 30);
+    json d = r.ok() ? json::parse(r.body, nullptr, false) : json();
+    std::string id = d.is_object() ? d.value("id", std::string()) : "", dtype = d.is_object() ? d.value("driveType", std::string("personal")) : "";
+    if (id.empty()) { if (err) *err = "원드라이브를 찾지 못함 (" + (r.error.empty() ? std::to_string(r.status) : r.error) + ")"; return false; }
+    // 같은 이름이 남아 있으면 지우고 새로 씀
+    RunHidden(L"\"" + exe + L"\" config delete " + W(remote) + L" --config \"" + RcloneConf() + L"\"", true, L"", nullptr, 20000);
+    std::string sec = "\r\n[" + remote + "]\r\ntype = onedrive\r\ntoken = " + tok.dump() + "\r\ndrive_id = " + id + "\r\ndrive_type = " + dtype + "\r\n";
+    HANDLE h = CreateFileW(RcloneConf().c_str(), FILE_APPEND_DATA, FILE_SHARE_READ, nullptr, OPEN_ALWAYS, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) { if (err) *err = "rclone 설정 파일에 쓰지 못함"; return false; }
+    DWORD w = 0; BOOL ok = WriteFile(h, sec.data(), (DWORD)sec.size(), &w, nullptr); CloseHandle(h);
+    if (!ok) { if (err) *err = "rclone 설정 파일에 쓰지 못함"; return false; }
+    return true;
+}
 bool RcloneCreate(const std::string& remote, const std::string& type, std::string* err) {
     std::wstring exe = RcloneExe(true, err);
     if (exe.empty()) return false;
@@ -169,6 +201,7 @@ bool RcloneCreate(const std::string& remote, const std::string& type, std::strin
         if (!id.empty()) cmd += L" client_id=" + W(id) + (sec.empty() ? L"" : L" client_secret=" + W(sec));
     }
     cmd += L" --config \"" + RcloneConf() + L"\"";
+    if (type == "onedrive") return OneDriveCreate(exe, remote, log, err);
     DWORD rc = RunHidden(cmd, true, log, nullptr, 600000);
     if (rc != 0) {
         if (err) { std::string t = ReadTail(log, 400); *err = rc == (DWORD)-2 ? "10분 안에 로그인을 마치지 않음" : "로그인하지 못함" + (t.empty() ? "" : ": " + t); }
