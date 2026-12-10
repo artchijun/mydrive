@@ -35,6 +35,7 @@ import java.util.concurrent.Executors
  */
 class SortActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(Ui.wrap(base)) }
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean { Sheet.track(e); return super.dispatchTouchEvent(e) }   // 팝업 카드를 누른 자리 근처에
     private lateinit var ui: Ui
     private lateinit var st: Sort.Settings
     private lateinit var body: LinearLayout

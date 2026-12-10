@@ -28,6 +28,7 @@ import java.util.concurrent.Executors
  */
 class MainActivity : Activity() {
     override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(Ui.wrap(base)) }
+    override fun dispatchTouchEvent(e: android.view.MotionEvent): Boolean { Sheet.track(e); return super.dispatchTouchEvent(e) }   // 팝업 카드를 누른 자리 근처에
     private lateinit var ui: Ui
     private lateinit var ph: Photos
     private val net = Executors.newFixedThreadPool(5)   // 사진 목록 쪽을 여럿 함께 받음
@@ -152,7 +153,7 @@ class MainActivity : Activity() {
             Sheet.Section("보기", listOf(
                 Sheet.Item("종류별로 보기", "문서·음식·풍경 … 서버 사진", "tag", 0x336A2A9D) { if (tab < 5) push("종류별" to classifyPage()) },
                 Sheet.Item("설정", null, "settings") { go(SettingsActivity::class.java) })),
-        ))
+        ), anchor)
         net.execute { val n = PhoneDups.count(this); runOnUiThread { phoneDup.setRight(if (n > 0) "%,d장".format(n) else "없음") } }
     }
 
