@@ -21,14 +21,12 @@ object WebPick {
                 r.onFailure { e -> Toast.makeText(a, if (e is ApiException && e.status == 404 && path == "/") "NAS 서버를 0.6.12 이상으로 올려야 합니다" else e.message ?: "NAS 에 닿지 않습니다", Toast.LENGTH_LONG).show() }
                 r.onSuccess { (cur, dirs) ->
                     val top = cur == "/" || cur.isEmpty()
-                    val names = (if (top) emptyList() else listOf("⬆  위 폴더로")) + dirs.map { "📁  $it" }
-                    AlertDialog.Builder(a).setTitle("NAS ${if (top) "공유 폴더" else cur}")
-                        .setItems(names.toTypedArray()) { _, w ->
-                            if (!top && w == 0) show(a, ui, api, cur.substringBeforeLast('/', "").ifEmpty { "/" }, done)
-                            else show(a, ui, api, (if (top) "" else cur) + "/" + dirs[if (top) w else w - 1], done)
-                        }
-                        .apply { if (!top) setPositiveButton("이 폴더 추가") { _, _ -> name(a, ui, api, cur, done) } else setPositiveButton("NAS 전체 추가") { _, _ -> name(a, ui, api, "/", done) } }
-                        .setNegativeButton("닫기", null).show()
+                    Sheet.show(a, ui, if (top) "NAS 공유 폴더" else cur.substringAfterLast('/'), if (top) "들어가서 붙일 폴더를 고르세요" else "NAS $cur", "nas") {
+                        if (top) quick("check", "NAS 전체 추가") { name(a, ui, api, "/", done) }
+                        else { quick("check", "이 폴더 추가") { name(a, ui, api, cur, done) }; quick("up", "위 폴더로") { show(a, ui, api, cur.substringBeforeLast('/', "").ifEmpty { "/" }, done) } }
+                        if (dirs.isEmpty()) note("안에 폴더가 없습니다")
+                        dirs.forEach { d -> item("newfolder", d, right = "›") { show(a, ui, api, (if (top) "" else cur) + "/" + d, done) } }
+                    }
                 }
             }
         }

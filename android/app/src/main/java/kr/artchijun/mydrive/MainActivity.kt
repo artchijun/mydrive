@@ -527,15 +527,12 @@ class MainActivity : Activity(), Transfers.Listener {
 
     private fun tabMenu(i: Int) {
         val t = tabs[i]
-        val opts = arrayOf(if (t.pinned) "고정 풀기" else "고정 (실수로 닫지 않게)", "이 탭 복제", "닫기", "다른 탭 모두 닫기")
-        AlertDialog.Builder(this).setTitle(tabTitle(t.loc)).setItems(opts) { _, w ->
-            when (w) {
-                0 -> { t.pinned = !t.pinned; renderTabs() }
-                1 -> { tabs.add(i + 1, Tab(t.loc)); renderTabs() }
-                2 -> if (t.pinned) toast("고정한 탭입니다 — 먼저 고정을 풀어 주세요") else closeTab(i)
-                3 -> { val keep = tabs.filterIndexed { k, x -> k == i || x.pinned }; tabs.clear(); tabs.addAll(keep); cur = tabs.indexOf(t); renderTabs(); load() }
-            }
-        }.show()
+        Sheet.show(this, ui, tabTitle(t.loc), placeText(t.loc), "listview") {
+            quick("pin", if (t.pinned) "고정 풀기" else "고정", on = t.pinned) { t.pinned = !t.pinned; renderTabs() }
+            quick("copy", "복제") { tabs.add(i + 1, Tab(t.loc)); renderTabs() }
+            quick("close", "닫기") { if (t.pinned) toast("고정한 탭입니다 — 먼저 고정을 풀어 주세요") else closeTab(i) }
+            if (tabs.size > 1) item("close", "다른 탭 모두 닫기", sub = "고정한 탭은 남김") { val keep = tabs.filterIndexed { k, x -> k == i || x.pinned }; tabs.clear(); tabs.addAll(keep); cur = tabs.indexOf(t); renderTabs(); load() }
+        }
     }
 
     private fun saveTabs() {
@@ -686,8 +683,7 @@ class MainActivity : Activity(), Transfers.Listener {
         else l.chunked(gridCols()).map { ch -> Row(5, tiles = ch.map { Row(2, item = it) }) }
 
     private fun viewMenu() {
-        val names = arrayOf("목록 (자세히)", "바둑판 (작은 그림)", "큰 그림")
-        AlertDialog.Builder(this).setTitle("보기 방식 — 이 폴더").setSingleChoiceItems(names, viewMode) { d, w -> d.dismiss(); if (w != viewMode) { viewMode = w; applyView() } }.show()
+        sortMenu()
     }
     private fun applyView() {
         viewBtn.setImageDrawable(g(if (viewMode == 0) "grid" else "listview", ui.sub))
@@ -799,14 +795,11 @@ class MainActivity : Activity(), Transfers.Listener {
     /** 클라우드 추가: 구글 드라이브(휴대폰 계정) · 구글 드라이브(브라우저) · 원드라이브 */
     private fun addCloud() {
         val od = CloudDrive.make(this, "od", "od")
-        val names = arrayOf("Google Drive — 휴대폰의 구글 계정으로 (권장)", "Google Drive — 브라우저로 로그인", "OneDrive" + (if (od.configured) "" else " (준비 중)"))
-        AlertDialog.Builder(this).setTitle("클라우드 추가").setItems(names) { _, w ->
-            when (w) {
-                0 -> CloudConnectActivity.start(this)
-                1 -> connectCloud(CloudDrive.make(this, "gd", "gd"))
-                2 -> connectCloud(od)
-            }
-        }.show()
+        Sheet.show(this, ui, "클라우드 추가", "연결하면 홈과 왼쪽 메뉴에 보입니다", "cloud") {
+            item(cloudIcon("gd"), "Google Drive", sub = "휴대폰의 구글 계정으로 · 권장") { CloudConnectActivity.start(this@MainActivity) }
+            item(cloudIcon("gd"), "Google Drive", sub = "브라우저로 로그인") { connectCloud(CloudDrive.make(this@MainActivity, "gd", "gd")) }
+            item(cloudIcon("od", od.configured), "OneDrive", sub = if (od.configured) null else "준비 중") { connectCloud(od) }
+        }
     }
     private fun connectCloud(c: CloudDrive) {
         if (!c.configured) { toast("${c.title} 연결은 다음 판에서 열립니다 (앱 등록 중)"); return }
@@ -932,23 +925,30 @@ class MainActivity : Activity(), Transfers.Listener {
     private fun cardMenu(r: Row) {
         r.long?.let { it(); return }
         val home = tab.loc.kind == "home"
-        val g = r.go ?: run { if (home) AlertDialog.Builder(this).setTitle(r.title).setItems(arrayOf("홈 편집 (순서·숨기기)")) { _, _ -> editHome() }.show(); return }
-        val opts = mutableListOf<Pair<String, () -> Unit>>("새 탭에서 열기" to { newTab(g) }, (if (favList().contains(g)) "즐겨찾기에서 빼기" else "즐겨찾기에 넣기") to { toggleFav(g) })
+        val g = r.go ?: run { if (home) Sheet.show(this, ui, r.title) { item("edit", "홈 편집", sub = "칸 순서 바꾸기 · 숨기기") { editHome() } }; return }
+        val fav = favList().contains(g)
+        val opts = mutableListOf<Pair<String, () -> Unit>>()
+        val icons = mutableListOf<String>()
+        fun add(icon: String, t: String, f: () -> Unit) { icons += icon; opts += t to f }
         if (g.kind == "cloud" && g.path.isEmpty()) { val c = fs.cloud(g)
-            opts += "연결 끊기" to { AlertDialog.Builder(this).setMessage("${c.title} (${c.account}) 연결을 끊습니다. 이 휴대폰의 로그인 정보만 지우고, 클라우드의 파일은 그대로 있습니다.")
+            add("close", "연결 끊기") { AlertDialog.Builder(this).setMessage("${c.title} (${c.account}) 연결을 끊습니다. 이 휴대폰의 로그인 정보만 지우고, 클라우드의 파일은 그대로 있습니다.")
                 .setPositiveButton("끊기") { _, _ -> c.disconnect(); cloudSub.remove(c.id); refreshHome() }.setNegativeButton("취소", null).show() } }
-        if (g.kind == "local") opts += "저장소 분석" to { analyze(g) }
+        if (g.kind == "local") add("chart", "저장소 분석") { analyze(g) }
         if (g.kind == "nas" && g.path.isEmpty() && g.root.startsWith("~")) {
             val n = g.root.removePrefix("~")
-            opts += "웹 폴더에서 빼기" to { AlertDialog.Builder(this).setMessage("‘$n’ 을 목록에서 뺍니다. NAS 의 파일은 그대로 있습니다.")
+            add("close", "웹 폴더에서 빼기") { AlertDialog.Builder(this).setMessage("‘$n’ 을 목록에서 뺍니다. NAS 의 파일은 그대로 있습니다.")
                 .setPositiveButton("빼기") { _, _ -> bg({ api.removeWeb(n) }) { webRoots = it; refreshHome() } }.setNegativeButton("취소", null).show() }
         }
         if (g.kind == "nas" && g.path.isEmpty() && !g.root.startsWith("~") && tab.loc.kind == "home") {
-            opts += "홈에서 숨기기" to { pf.putStr("nasHide", JSONArray(nasHidden() + g.root).toString()); refreshHome() }
-            opts += "보일 NAS 폴더 고르기" to { pickNasShown() }
+            add("eye", "홈에서 숨기기") { pf.putStr("nasHide", JSONArray(nasHidden() + g.root).toString()); refreshHome() }
+            add("nas", "보일 NAS 폴더 고르기") { pickNasShown() }
         }
-        if (home) opts += "홈 편집 (순서·숨기기)" to { editHome() }
-        AlertDialog.Builder(this).setTitle(r.title).setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()
+        Sheet.show(this, ui, r.title, r.sub.ifEmpty { placeText(g) }) {
+            quick("plus", "새 탭") { newTab(g) }
+            quick("pin", if (fav) "즐겨찾기 빼기" else "즐겨찾기", on = fav) { toggleFav(g) }
+            if (home) quick("edit", "홈 편집") { editHome() }
+            opts.forEachIndexed { k, (t, f) -> item(icons[k], t, danger = icons[k] == "close") { f() } }
+        }
     }
 
     // ---------- 홈에 보일 NAS 폴더 ----------
@@ -1202,13 +1202,15 @@ class MainActivity : Activity(), Transfers.Listener {
     private fun withFile(l: Loc, it: Item, then: (File) -> Unit) { if (l.kind == "local") then(File(l.root, it.path)) else fetch(l, it, then) }
 
     private fun openAs(l: Loc, it: Item) {
-        val kinds = listOf("텍스트" to "text/plain", "이미지" to "image/*", "동영상" to "video/*", "오디오" to "audio/*", "모든 형식" to "*/*")
-        AlertDialog.Builder(this).setTitle("어떤 형식으로 열까요?").setItems(kinds.map { k -> k.first }.toTypedArray()) { _, w ->
-            withFile(l, it) { f ->
-                val i = Intent(Intent.ACTION_VIEW).setDataAndType(FilesProvider.uriFor(this, f), kinds[w].second).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                try { startActivity(Intent.createChooser(i, f.name)) } catch (e: Exception) { toast("이 형식으로 열 앱이 없습니다") }
-            }
-        }.show()
+        val kinds = listOf(Triple("doc", "텍스트", "text/plain"), Triple("image", "이미지", "image/*"), Triple("film", "동영상", "video/*"), Triple("music", "오디오", "audio/*"), Triple("openwith", "모든 형식", "*/*"))
+        Sheet.show(this, ui, "어떤 형식으로 열까요?", it.name, "openas") {
+            kinds.forEach { (icon, name, mime) -> item(icon, name, sub = if (mime == "*/*") "열 수 있는 앱을 모두 보여 줌" else null) {
+                withFile(l, it) { f ->
+                    val i = Intent(Intent.ACTION_VIEW).setDataAndType(FilesProvider.uriFor(this@MainActivity, f), mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                    try { startActivity(Intent.createChooser(i, f.name)) } catch (e: Exception) { toast("이 형식으로 열 앱이 없습니다") }
+                }
+            } }
+        }
     }
 
     private fun extractZip(z: File) {
@@ -1262,10 +1264,13 @@ class MainActivity : Activity(), Transfers.Listener {
     // ---------- 새로 만들기 (+) ----------
     private fun createMenu() {
         val l = tab.loc
-        AlertDialog.Builder(this).setItems(arrayOf("새 폴더", if (l.kind == "nas" || l.kind == "cloud") "휴대폰 파일 올리기" else "다른 앱의 파일 가져오기")) { _, w ->
-            if (w == 0) ask("새 폴더", "새 폴더") { n -> bg({ fs.mkdir(l, n) }) { load() } }
-            else startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }, PICK)
-        }.show()
+        val remote = l.kind == "nas" || l.kind == "cloud"
+        Sheet.show(this, ui, "새로 만들기", "여기에: " + placeText(l), "plus") {
+            item("newfolder", "새 폴더") { ask("새 폴더", "새 폴더") { n -> bg({ fs.mkdir(l, n) }) { load() } } }
+            item(if (remote) "upload" else "download", if (remote) "휴대폰 파일 올리기" else "다른 앱의 파일 가져오기", sub = if (remote) "휴대폰에서 골라 이 폴더로 올림" else "파일 고르기 창에서 골라 이 폴더로 복사") {
+                startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply { type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true) }, PICK)
+            }
+        }
     }
 
     @Deprecated("Deprecated in Java")
@@ -1409,32 +1414,46 @@ class MainActivity : Activity(), Transfers.Listener {
         d.show(); q.requestFocus()
     }
 
-    private fun sortMenu() {
-        val names = arrayOf("이름", "바뀐 날짜", "크기", "종류")
-        val opts = names.mapIndexed { i, n -> (if (sortBy == i) "✓ " else "    ") + n } + listOf((if (sortDesc) "✓ " else "    ") + "거꾸로 (내림차순)")
-        AlertDialog.Builder(this).setTitle("정렬").setItems(opts.toTypedArray()) { _, w -> if (w < 4) sortBy = w else sortDesc = !sortDesc; rememberScroll(); load() }.show()
+    private val sortNames = listOf("이름", "바뀐 날짜", "크기", "종류")
+    private val viewNames = listOf("목록", "바둑판", "큰 그림")
+    private fun sortText() = sortNames[sortBy] + if (sortDesc) " ↓" else " ↑"
+    /** 정렬·보기 쪽 (⋮ 더 보기 안에서, 또는 따로) */
+    private fun sortPage(b: Sheet.B) = with(b) {
+        head("보기 방식 — 이 폴더")
+        choice(listOf("listview" to "목록", "grid" to "바둑판", "image" to "큰 그림"), viewMode) { w -> viewMode = w; applyView() }
+        head("정렬 기준")
+        sortNames.forEachIndexed { i, n -> item(null, n, check = sortBy == i, keep = true) { if (sortBy != i) { sortBy = i; rememberScroll(); load() } } }
+        head("순서")
+        choice(listOf(null to (if (sortBy == 1) "오래된 것 먼저" else if (sortBy == 2) "작은 것 먼저" else "가 → 하"), null to (if (sortBy == 1) "새것 먼저" else if (sortBy == 2) "큰 것 먼저" else "하 → 가")), if (sortDesc) 1 else 0) { w -> sortDesc = w == 1; rememberScroll(); load() }
     }
+    private fun sortMenu() { Sheet.show(this, ui, "정렬·보기", placeText(tab.loc), "sort") { sortPage(this) } }
 
     private fun moreMenu() {
-        val opts = mutableListOf<Pair<String, () -> Unit>>()
-        opts += "새로 고침" to { if (tab.loc.kind == "home") loadNas(); load() }
-        if (tab.loc.browsable) opts += "이 위치를 새 탭으로" to { newTab(tab.loc) }
-        if (tab.loc.browsable) opts += (if (favList().contains(tab.loc)) "즐겨찾기에서 빼기" else "즐겨찾기에 넣기") to { toggleFav() }
-        if (tab.loc.kind == "local" || tab.loc.kind == "nas") {
-            opts += "이 폴더에서 중복 파일 찾기 (하위 폴더까지)" to { navigate(Loc("usage", tab.loc.key(), "dup")) }
-            opts += "이 폴더 용량 분석" to { analyze(tab.loc) }
-            opts += "이 폴더를 동기화 폴더로" to { if (tab.loc.kind == "local") SyncActivity.open(this, local = fs.file(tab.loc).path) else SyncActivity.open(this, root = tab.loc.root, rpath = tab.loc.path) }
+        val l = tab.loc
+        val fav = l.browsable && favList().contains(l)
+        Sheet.show(this, ui, tabTitle(l), placeText(l), when (l.kind) { "trash" -> "trash"; "nas" -> "nas"; "cloud" -> "cloud"; "usage" -> "chart"; "home" -> "home"; else -> "newfolder" }) {
+            quick("refresh", "새로 고침") { if (tab.loc.kind == "home") loadNas(); load() }
+            if (l.browsable) {
+                quick("plus", "새 탭") { newTab(tab.loc) }
+                quick("pin", if (fav) "즐겨찾기 빼기" else "즐겨찾기", on = fav) { toggleFav() }
+            }
+            quick("settings", "설정") { openSettings() }
+            if (l.kind == "usage") { val u = mutableListOf<Pair<String, () -> Unit>>(); usageMenu(u); if (u.isNotEmpty()) { head("분석"); u.forEach { (t, f) -> item("chart", t) { f() } } } }
+            if (l.kind == "local" || l.kind == "nas") {
+                head("이 폴더")
+                item("copy", "중복 파일 찾기", sub = "하위 폴더까지") { navigate(Loc("usage", tab.loc.key(), "dup")) }
+                item("chart", "용량 분석", sub = "무엇이 공간을 차지하는지") { analyze(tab.loc) }
+                item("refresh", "동기화 폴더로 만들기", sub = if (l.kind == "local") "NAS 폴더와 늘 맞춰 두기" else "휴대폰 폴더와 늘 맞춰 두기") { if (tab.loc.kind == "local") SyncActivity.open(this@MainActivity, local = fs.file(tab.loc).path) else SyncActivity.open(this@MainActivity, root = tab.loc.root, rpath = tab.loc.path) }
+            }
+            if (l.kind == "zip") { head("압축 파일"); item("zip", "여기에 전부 풀기", sub = "같은 폴더에 새 폴더로") { extractHere() } }
+            if (l.kind == "home" && pf.paired) { head("홈"); item("nas", "홈에 보일 NAS 폴더 고르기") { pickNasShown() } }
+            head("보기")
+            page(if (viewMode == 0) "listview" else if (viewMode == 1) "grid" else "image", "보기 방식·정렬", right = viewNames[viewMode] + " · " + sortText()) { sortPage(this) }
+            toggle("eye", "숨김 파일 보기", sub = "점(.)으로 시작하는 것", on = showHidden) { v -> showHidden = v; load() }
+            if (l.kind == "trash") { line(); item("trash", "휴지통 비우기", sub = "완전히 지움 — 되돌릴 수 없음", danger = true) { emptyTrash() } }
         }
-        if (tab.loc.kind == "home" && pf.paired) opts += "홈에 보일 NAS 폴더 고르기" to { pickNasShown() }
-        if (tab.loc.kind == "usage") usageMenu(opts)
-        opts += "보기 방식 (목록·바둑판·큰 그림)" to { viewMenu() }
-        opts += "정렬" to { sortMenu() }
-        opts += (if (showHidden) "숨김 파일 감추기" else "숨김 파일 보기 (점으로 시작)") to { showHidden = !showHidden; load() }
-        if (tab.loc.kind == "trash") opts += "휴지통 비우기" to { emptyTrash() }
-        if (tab.loc.kind == "zip") opts += "여기에 전부 풀기" to { extractHere() }
-        opts += "설정" to { openSettings() }
-        AlertDialog.Builder(this).setItems(opts.map { it.first }.toTypedArray()) { _, w -> opts[w].second() }.show()
     }
+
 
 
     private fun extractHere() {
@@ -1696,7 +1715,7 @@ class MainActivity : Activity(), Transfers.Listener {
     private fun pickAnalyze() {
         val ls = fs.volumes().map { Loc("local", it.root.path) }
         if (ls.size == 1) { analyze(ls[0]); return }
-        AlertDialog.Builder(this).setTitle("어느 저장소를 분석할까요?").setItems(ls.map { placeText(it) }.toTypedArray()) { _, w -> analyze(ls[w]) }.show()
+        Sheet.show(this, ui, "어느 저장소를 분석할까요?", null, "chart") { ls.forEachIndexed { i, x -> item(if (i == 0) "phone" else "sd", placeText(x)) { analyze(x) } } }
     }
 
     private fun usageTitle(l: Loc): String {
@@ -1839,7 +1858,7 @@ class MainActivity : Activity(), Transfers.Listener {
         val name = p.substringAfterLast('/'); val loc = base.copy(path = p)
         return Row(1, name, "파일 %,d개".format(d.files), Fmt.size(d.size), (d.size * 1000 / total).toInt(), FileIcon(true, name),
             act = { navigate(Loc("usage", base.key(), "d:$p")) },
-            long = { AlertDialog.Builder(this).setTitle(name).setItems(arrayOf("폴더 열기", "새 탭에서 열기")) { _, w -> if (w == 0) navigate(loc) else newTab(loc) }.show() })
+            long = { Sheet.show(this, ui, name, "파일 %,d개 · %s".format(d.files, Fmt.size(d.size)), "newfolder") { item("newfolder", "폴더 열기") { navigate(loc) }; item("plus", "새 탭에서 열기") { newTab(loc) } } })
     }
 
     private fun usageMenu(opts: MutableList<Pair<String, () -> Unit>>) {

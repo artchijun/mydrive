@@ -111,8 +111,8 @@ class SyncActivity : Activity() {
             setPadding(ui.dp(16), ui.dp(12), ui.dp(16), ui.dp(12)); background = ui.press(ui.round(ui.panel2, 12), 12); layoutParams = ui.lp(top = 8)
             setOnClickListener {
                 val ns = intArrayOf(1, 2, 3, 4, 6, 8)
-                AlertDialog.Builder(this@SyncActivity).setTitle("한 번에 옮길 파일 수")
-                    .setSingleChoiceItems(ns.map { "${it}개" + if (it == 4) " (기본)" else "" }.toTypedArray(), ns.indexOf(par).coerceAtLeast(0)) { d, w -> d.dismiss(); pf.putInt("sync_par", ns[w]); render() }.show()
+                Sheet.show(this@SyncActivity, ui, "한 번에 옮길 파일 수", "많을수록 빠르지만 휴대폰·NAS 가 바빠짐", "refresh") {
+                    pick(ns.map { n -> "${n}개" + if (n == 4) " (기본)" else "" }, ns.indexOf(par).coerceAtLeast(0)) { w -> pf.putInt("sync_par", ns[w]); render() } }
             }
         })
         if (ps.isEmpty()) {
@@ -234,10 +234,10 @@ class SyncActivity : Activity() {
             row("phone", "휴대폰 폴더", "이 휴대폰에서 맞출 폴더", if (d.local.isEmpty()) "눌러서 고르기" else localText(d.local)) { pickLocal(d.local) { d.local = it; fill() } }
             row(if (d.web) "globe" else "nas", "NAS 폴더", "맞출 NAS 폴더 (Mydrive 연결 폴더나 웹 폴더 안)", if (d.root.isEmpty()) "눌러서 고르기" else d.nasText()) { pickNas { r, path -> d.root = r; d.rpath = path; fill() } }
             row("refresh", "방향", "한 방향은 지운 것을 따라 지우지 않습니다", DIRS[d.dir]) {
-                AlertDialog.Builder(this).setTitle("방향").setSingleChoiceItems(DIRS, d.dir) { x, w -> x.dismiss(); d.dir = w; fill() }.show() }
+                Sheet.show(this, ui, "방향", "한 방향은 지운 것을 따라 지우지 않습니다", "refresh") { pick(DIRS.toList(), d.dir) { w -> d.dir = w; fill() } } }
             row("history", "언제", "실시간: 휴대폰에서 바뀌면 몇 초 안에, NAS에서 바뀐 것은 위 스위치대로", WHENS[whenIndex(d)]) {
-                AlertDialog.Builder(this).setTitle("언제 맞출까요").setSingleChoiceItems(WHENS, whenIndex(d)) { x, w ->
-                    x.dismiss(); d.mode = when (w) { 0 -> Sync.REALTIME; 6 -> Sync.MANUAL; else -> Sync.TIMED }; if (w in 1..5) d.hours = HOURS[w]; fill() }.show() }
+                Sheet.show(this, ui, "언제 맞출까요", null, "history") { pick(WHENS.toList(), whenIndex(d)) { w ->
+                    d.mode = when (w) { 0 -> Sync.REALTIME; 6 -> Sync.MANUAL; else -> Sync.TIMED }; if (w in 1..5) d.hours = HOURS[w]; fill() } } }
             row("globe", "와이파이에서만", "모바일 데이터일 때는 자동으로 하지 않습니다 ([지금 동기화]는 언제나 함)", "", d.wifiOnly) { d.wifiOnly = !d.wifiOnly; fill() }
             row("check", "켜기", "끄면 자동으로 하지 않고 기억만 해 둡니다", "", d.on) { d.on = !d.on; fill() }
         }

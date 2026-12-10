@@ -69,7 +69,7 @@ class SettingsActivity : Activity() {
     }
 
     private fun choose(title: String, names: Array<String>, now: Int, pick: (Int) -> Unit) {
-        AlertDialog.Builder(this).setTitle(title).setSingleChoiceItems(names, now) { d, w -> d.dismiss(); if (w != now) pick(w) }.show()
+        Sheet.show(this, ui, title) { pick(names.toList(), now) { w -> if (w != now) pick(w) } }
     }
 
     private fun render() {
@@ -194,16 +194,14 @@ class SettingsActivity : Activity() {
             val ws = try { api.webs() } catch (e: Exception) { null }
             runOnUiThread {
                 if (ws == null) { Toast.makeText(this, "NAS 서버를 0.6.12 이상으로 올려야 합니다", Toast.LENGTH_LONG).show(); return@runOnUiThread }
-                val names = ws.map { "${it.name}   (NAS ${it.share})" }
-                AlertDialog.Builder(this).setTitle("웹 폴더" + if (ws.isEmpty()) " — 없음" else " (눌러서 빼기)")
-                    .setItems(names.toTypedArray()) { _, w ->
-                        val n = ws[w].name
-                        AlertDialog.Builder(this).setMessage("‘$n’ 을 목록에서 뺍니다. NAS 의 파일은 그대로 있습니다.")
-                            .setPositiveButton("빼기") { _, _ -> thread { val ok = try { api.removeWeb(n); true } catch (e: Exception) { false }; runOnUiThread { if (ok) changed() } } }
+                Sheet.show(this, ui, "웹 폴더", if (ws.isEmpty()) "아직 없음 — NAS 의 아무 폴더나 붙일 수 있습니다" else "누르면 목록에서 뺄지 묻습니다", "globe") {
+                    quick("plus", "폴더 추가") { WebPick.start(this@SettingsActivity, ui, api) { changed() } }
+                    ws.forEach { w -> item("globe", w.name, sub = "NAS ${w.share}", right = "빼기") {
+                        AlertDialog.Builder(this@SettingsActivity).setMessage("‘${w.name}’ 을 목록에서 뺍니다. NAS 의 파일은 그대로 있습니다.")
+                            .setPositiveButton("빼기") { _, _ -> thread { val ok = try { api.removeWeb(w.name); true } catch (e: Exception) { false }; runOnUiThread { if (ok) changed() } } }
                             .setNegativeButton("취소", null).show()
-                    }
-                    .setPositiveButton("폴더 추가") { _, _ -> WebPick.start(this, ui, api) { changed() } }
-                    .setNegativeButton("닫기", null).show()
+                    } }
+                }
             }
         }
     }
