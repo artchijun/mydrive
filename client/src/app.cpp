@@ -2463,7 +2463,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
         LocalFree(argv);
         // 동기화 명령은 떠 있는 Mydrive(동기화를 하는 쪽)에 넘김. 안 떠 있으면 먼저 켬.
         if (cmd == L"--sync-now" || cmd == L"--pause30" || cmd == L"--pause60" || cmd == L"--pause180" || cmd == L"--resume" ||
-            cmd == L"--toggle-skip" || cmd == L"--status" || cmd == L"--keep" || cmd == L"--free" || cmd == L"--move-to") {
+            cmd == L"--toggle-skip" || cmd == L"--status" || cmd == L"--keep" || cmd == L"--free" || cmd == L"--move-to" || cmd == L"--add-cloud") {
             HWND w = FindWindowW(L"MydriveMain", nullptr);
             if (!w) {
                 ShellExecuteW(nullptr, L"open", ExePath().c_str(), L"--tray", nullptr, SW_SHOWNORMAL);

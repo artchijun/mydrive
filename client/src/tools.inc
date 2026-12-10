@@ -351,6 +351,13 @@ static void MoveToBatch() {
 
 static void ShellCmd(const std::wstring& cmd, const std::wstring& path) {
     if (cmd == L"move-to") { g_moveBatch.push_back(path); SetTimer(g_main, MOVE_TIMER, 700, nullptr); return; }
+    // Mydrive.exe --add-cloud drive:H  (구글 드라이브를 H: 로) — 웹드라이브 탭의 [Google Drive]/[OneDrive] 와 같음
+    if (cmd == L"add-cloud") {
+        size_t c = path.find(L':');
+        std::wstring t = c == std::wstring::npos ? path : path.substr(0, c), l = c == std::wstring::npos ? L"" : path.substr(c + 1);
+        if ((t == L"drive" || t == L"onedrive") && l.size() == 1 && iswalpha(l[0]) && g_cloudBusy.empty()) CloudLogin(U(t), (wchar_t)towupper(l[0]));
+        return;
+    }
     ConnPath cp = FindConn(path);
     if (cmd == L"pause30" || cmd == L"pause60" || cmd == L"pause180") {
         int m = cmd == L"pause30" ? 30 : cmd == L"pause60" ? 60 : 180;
