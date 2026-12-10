@@ -209,6 +209,50 @@ object Library {
         try { for ((id, from, name) in items) moved(ctx, id, from, name, to); d.setTransactionSuccessful() } finally { d.endTransaction() }
     }
 
+    // ---------- 장치(공유 공간 맨 위 폴더)별 사진 ----------
+    private val devCache = HashMap<String, Pair<Long, List<Item>>>()
+    /** 맨 위 폴더들 (장치) */
+    fun devices(ctx: Context): List<String> = Photos(ctx).folders(Photos.TEAM, 1L).map { it.path }
+    /**
+     * 그 장치 폴더 아래(하위 폴더 포함) 사진·동영상, 찍은 때 새것부터. 10분 동안은 다시 읽지 않음.
+     * 이 휴대폰의 백업 폴더면 백업 대조에 쓰는 목록(12시간마다 새로)을 그대로 씀.
+     */
+    fun deviceItems(ctx: Context, path: String, force: Boolean = false): List<Item> {
+        synchronized(devCache) { devCache[path]?.let { (t, l) -> if (!force && System.currentTimeMillis() - t < 10 * 60_000L) return l } }
+        val list: List<Item> = if (path == backupRoot(ctx) && hasServer(ctx, BACKUP) && !force) {
+            db(ctx).rawQuery("SELECT id,name,size,time,folder,type,ck,unit,w,h FROM srvb ORDER BY time DESC", null).use { c ->
+                val out = ArrayList<Item>(c.count)
+                while (c.moveToNext()) out += Item(c.getLong(0), c.getString(1), c.getLong(2), c.getLong(3), c.getString(5), c.getLong(4), c.getString(6), c.getLong(7), c.getInt(8), c.getInt(9), 1, false)
+                out
+            }
+        } else {
+            val ph = Photos(ctx); val ns = Photos.TEAM
+            val rid = ph.folderByPath(ns, path, false) ?: return emptyList()
+            val all = java.util.Collections.synchronizedList(ArrayList<Item>())
+            val pool = java.util.concurrent.Executors.newFixedThreadPool(6)
+            val pending = java.util.concurrent.atomic.AtomicInteger(0)
+            val err = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+            fun visit(fid: Long) {
+                pending.incrementAndGet()
+                pool.execute {
+                    try {
+                        if (err.get() != null) return@execute
+                        var off = 0
+                        while (true) { val page = ph.list(ns, off, 5000, mapOf("folder_id" to fid)); all += page; off += page.size; if (page.size < 5000) break }
+                        for (f in ph.folders(ns, fid)) visit(f.id)
+                    } catch (e: Exception) { err.compareAndSet(null, e) } finally { pending.decrementAndGet() }
+                }
+            }
+            visit(rid)
+            while (pending.get() > 0) Thread.sleep(50)
+            pool.shutdown()
+            err.get()?.let { throw it }
+            all.sortedByDescending { it.time }
+        }
+        synchronized(devCache) { devCache[path] = System.currentTimeMillis() to list }
+        return list
+    }
+
     fun serverItem(ctx: Context, id: Long, scope: Int = ALL): Item? = db(ctx).rawQuery("SELECT id,name,size,time,folder,type,ck,unit,w,h FROM ${table(scope)} WHERE id=?", arrayOf(id.toString())).use { c ->
         if (!c.moveToFirst()) null else Item(c.getLong(0), c.getString(1), c.getLong(2), c.getLong(3), c.getString(5), c.getLong(4), c.getString(6), c.getLong(7), c.getInt(8), c.getInt(9), 1, false)
     }

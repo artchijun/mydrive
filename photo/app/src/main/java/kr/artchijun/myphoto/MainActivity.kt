@@ -230,6 +230,28 @@ class MainActivity : Activity() {
         val kinds = listOf(0 to "모두", FAV to "즐겨찾기") + StatusBadge.legend.map { (k, _) -> k to when (k) { Library.BOTH -> "백업됨"; Library.SERVER_ONLY -> "서버에만"; else -> "백업 안 됨" } }
         var favGrid: PhotoGrid? = null
         var status = 0
+        var device = Prefs(this).str("photo_device", "")   // 장치(맨 위 폴더) — 빈 글이면 모두
+        var devGrid: PhotoGrid? = null
+        /** 지금 고른 상태·장치에 맞는 격자를 보임 */
+        fun show() {
+            page.grid.clearSelection(); holder.removeAllViews()
+            val g: PhotoView = when {
+                status == FAV -> favGrid ?: photoGrid(true, emptyMap()) { off, lim -> ph.favorites(ns, off, lim) }.apply { setBottomSpace(ui.dp(76)) }.also { favGrid = it }
+                device.isNotEmpty() -> {
+                    val dev = device
+                    (devGrid ?: photoGrid(true, emptyMap()) { off, lim -> Library.deviceItems(this, dev).drop(off).take(lim) }.apply {
+                        setBottomSpace(ui.dp(76))
+                        if (dev == Library.backupRoot(this@MainActivity)) { mergePhone = true; net.execute { val l = Library.phoneOnly(this@MainActivity)?.map { it.toItem() }; runOnUiThread { phoneChanged(l) } } }
+                    }.also { devGrid = it }).also { it.statusFilter = if (status == 0) 0 else status }
+                }
+                status == 0 -> tg
+                else -> (filtered ?: photoGrid(true, emptyMap()).apply { mergePhone = true; setBottomSpace(ui.dp(76))
+                    net.execute { val l = Library.phoneOnly(this@MainActivity)?.map { it.toItem() }; runOnUiThread { phoneChanged(l) } } }.also { filtered = it }).also { it.statusFilter = status }
+            }
+            g.unit = tg.unit
+            holder.addView(g as View, FrameLayout.LayoutParams(-1, -1)); page.grid = g
+            paint()
+        }
         fun paintChips() {
             for (i in 0 until chips.childCount) {
                 val sel = kinds[i].first == status
@@ -246,29 +268,41 @@ class MainActivity : Activity() {
             c.addView(ui.label(name, 13.5f, ui.text))
             c.setOnClickListener {
                 if (status == k) return@setOnClickListener
-                page.grid.clearSelection(); status = k; paintChips()
-                holder.removeAllViews()
-                if (k == 0) { holder.addView(tg, FrameLayout.LayoutParams(-1, -1)); page.grid = tg }
-                else if (k == FAV) {   // 즐겨찾기한 사진만 (시놀로지 포토의 즐겨찾기 거르기 그대로)
-                    val g = favGrid ?: photoGrid(true, emptyMap()) { off, lim -> ph.favorites(ns, off, lim) }.apply { setBottomSpace(ui.dp(76)) }.also { favGrid = it }
-                    g.unit = tg.unit
-                    holder.addView(g, FrameLayout.LayoutParams(-1, -1)); page.grid = g
-                }
-                else {
-                    val g = filtered ?: photoGrid(true, emptyMap()).apply { mergePhone = true; setBottomSpace(ui.dp(76))
-                        net.execute { val l = Library.phoneOnly(this@MainActivity)?.map { it.toItem() }; runOnUiThread { phoneChanged(l) } } }.also { filtered = it }
-                    g.statusFilter = k; g.unit = tg.unit
-                    holder.addView(g, FrameLayout.LayoutParams(-1, -1)); page.grid = g
-                }
-                paint()
+                status = k; paintChips(); show()
             }
             chips.addView(c)
         }
+        // 장치 고르기: 공유 공간 맨 위 폴더(JUN PHONE, JUN TAB …) — 다른 칩과 함께 걸림
+        val devLabel = ui.label("", 13.5f, ui.text)
+        fun paintDev() {
+            devLabel.text = "장치: " + device.trimStart('/').ifEmpty { "모두" } + " ▾"
+            devLabel.setTextColor(if (device.isEmpty()) ui.text else ui.onAccent)
+            (devLabel.parent as? View)?.background = ui.press(ui.round(if (device.isEmpty()) ui.panel2 else ui.accent, 17), 17)
+        }
+        chips.addView(ui.row(devLabel).apply {
+            setPadding(ui.dp(14), 0, ui.dp(14), 0); minimumHeight = ui.dp(34); gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(-2, ui.dp(34)).apply { leftMargin = ui.dp(8) }
+            setOnClickListener {
+                net.execute {
+                    val ds = try { Library.devices(this@MainActivity) } catch (e: Exception) { emptyList() }
+                    runOnUiThread {
+                        if (ds.isEmpty()) { Toast.makeText(this@MainActivity, "장치 폴더를 읽지 못했습니다", Toast.LENGTH_SHORT).show(); return@runOnUiThread }
+                        val names = listOf("모두") + ds.map { it.trimStart('/') }
+                        AlertDialog.Builder(this@MainActivity).setTitle("장치 (서버의 맨 위 폴더)").setItems(names.toTypedArray()) { _, i ->
+                            val nd = if (i == 0) "" else ds[i - 1]
+                            if (nd != device) { device = nd; Prefs(this@MainActivity).putStr("photo_device", nd); devGrid = null; paintDev(); show() }
+                        }.show()
+                    }
+                }
+            }
+        })
+        paintDev()
         paintChips()
         val strip = android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(chips); setBackgroundColor(ui.bg) }
         page = GridPage(this, ui.col(strip, note, holder.apply { layoutParams = ui.lp(h = 0, weight = 1f) }), tg, pill)
         paint()
-        val views = { listOfNotNull<PhotoView>(tg, filtered, favGrid) }
+        if (device.isNotEmpty()) show()   // 지난번 고른 장치
+        val views = { listOfNotNull<PhotoView>(tg, filtered, favGrid, devGrid) }
         loadStatus(views, note)
         page.onRefresh = { loadStatus(views, note) }
         return page
