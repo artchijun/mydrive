@@ -12,6 +12,8 @@ import java.security.MessageDigest
  *      — 같은 초에 찍은 다른 사진(연속 촬영)이 섞이지 않게 작은 미리보기의 그림 지문(dHash)까지 같은 것만
  *   3) 정보만 다른 같은 사진: 이름과 찍은 시각(시간대 때문에 몇 시간 어긋난 것 포함)이 같고 비율이 같은 사진 — 그림 지문까지 같은 것만
  *      (예: 예전 폰 백업과 지금 폰 백업이 EXIF 정보만 조금 달라 크기가 몇 바이트 다른 것, 편집본)
+ *   4) 휴대폰 안 중복: 이름·크기가 같은 파일이 휴대폰 두 폴더 이상에 있는 것 (지우면 휴대폰 휴지통으로)
+ *      — DCIM 폴더 → Pictures → Download·KakaoTalk 순으로 남김
  *   어느 묶음이든 휴대폰 사진의 짝(휴대폰과 같은 폴더에 있는 것)을 가장 먼저 남김 — 서버 맞추기와 어긋나지 않게
  *   정보만 다른 것은 그다음 먼저 들어온 것(원본)을 남김
  *   남길 것 고르기: 사람이 순서를 정한 규칙을 차례로 적용 (선호 폴더 · 해상도 · 파일 크기 · 이름 · 날짜)
@@ -21,7 +23,7 @@ object Dups {
         var pair = false   // 휴대폰 사진의 짝: 같은 이름의 휴대폰 파일이 백업되는 바로 그 폴더에 있는 것
         val full get() = "$path/${it.name}"
     }
-    class Group(val kind: String, val entries: List<Entry>) {   // kind: "same" 정확한 중복 · "small" 줄인 사본 · "edit" 정보만 다른 같은 사진
+    class Group(val kind: String, val entries: List<Entry>) {   // kind: "same" 정확한 중복 · "small" 줄인 사본 · "edit" 정보만 다른 같은 사진 · "phone" 휴대폰 안 중복
         val keep = HashSet<Long>()   // 남길 사진 id
         val drop get() = entries.filter { it.it.id !in keep }
     }
@@ -97,9 +99,23 @@ object Dups {
     fun decide(ctx: Context, groups: List<Group>, prefOverride: List<String>? = null) {
         val cmp = comparator(ctx, prefOverride)
         // 정보만 다른 것: 휴대폰 짝 → 원본(먼저 들어온 것) → 규칙
+        val ph = Comparator<Entry> { a, b -> phoneRank(a.path).compareTo(phoneRank(b.path)) }.thenBy { it.path.length }.thenBy { it.it.id }
         val orig = Comparator<Entry> { a, b -> if (a.pair != b.pair) (if (a.pair) -1 else 1) else a.it.indexed.compareTo(b.it.indexed) }.then(cmp)
-        for (g in groups) { g.keep.clear(); g.keep += g.entries.minWith(if (g.kind == "edit") orig else cmp).it.id }
+        for (g in groups) { g.keep.clear(); g.keep += g.entries.minWith(when (g.kind) { "edit" -> orig; "phone" -> ph; else -> cmp }).it.id }
     }
+
+    /** 휴대폰 안 중복에서 남길 순서: DCIM 0 · Pictures 1 · Download·KakaoTalk·그 밖 2 */
+    const val PHONE = "휴대폰"
+    fun phoneRank(path: String): Int {
+        val r = path.removePrefix("$PHONE/").lowercase()
+        return when { "kakaotalk" in r || r.startsWith("download") -> 2; r.startsWith("dcim/") || r == "dcim" -> 0; r.startsWith("pictures") -> 1; else -> 2 }
+    }
+
+    /** 휴대폰 안 중복: 이름·크기가 같은 파일이 휴대폰 두 폴더 이상에 있는 것 */
+    fun phoneGroups(ctx: Context): List<Group> =
+        Library.phone(ctx, force = true).groupBy { it.name.lowercase() + "|" + it.size }.values
+            .filter { l -> l.map { it.rel.trimEnd('/') }.distinct().size > 1 }
+            .map { l -> Group("phone", l.map { p -> Entry(p.toItem(), PHONE + "/" + p.rel.trimEnd('/')) }) }
 
     // ---------- 찾기 ----------
     class Progress(val stage: String, val done: Int, val total: Int)
@@ -131,7 +147,7 @@ object Dups {
         return out
     }
 
-    fun scan(ctx: Context, small: Boolean, edit: Boolean, stop: () -> Boolean, progress: (Progress) -> Unit): List<Group> {
+    fun scan(ctx: Context, small: Boolean, edit: Boolean, phone: Boolean, stop: () -> Boolean, progress: (Progress) -> Unit): List<Group> {
         val ph = Photos(ctx)
         val ns = Photos.TEAM
         val sc = scope(ctx)
@@ -254,6 +270,7 @@ object Dups {
         }
         groups.forEach { g -> g.entries.forEach { it.path = paths[it.it.folderId] ?: "?" } }
         markPairs(ctx, groups)
+        if (phone) { progress(Progress("휴대폰 안 중복 찾는 중", 0, 0)); groups += phoneGroups(ctx) }
         decide(ctx, groups)
         return groups.sortedByDescending { g -> g.drop.sumOf { it.it.size } }
     }

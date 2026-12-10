@@ -37,6 +37,9 @@ class DupActivity : Activity() {
     private lateinit var byFolder: android.widget.Button
     private lateinit var summary: TextView
     private val ns = Photos.TEAM
+    private val localThumbs = Executors.newFixedThreadPool(3)
+    private var pendingServer: List<Dups.Entry> = emptyList()   // 휴대폰 휴지통 확인 뒤 이어서 지울 서버 사진
+    private var pendingPhone: List<Dups.Entry> = emptyList()
     private var cleaned = false   // 이번에 지운 것이 있음 (다 지우면 '모두 정리했습니다')
     private var showing = false   // 결과 화면인가 (뒤로 가기 → 처음 화면)
 
@@ -45,6 +48,7 @@ class DupActivity : Activity() {
         var lastGroups: List<Dups.Group>? = null
         var lastFoundAt = 0L
     }
+
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -66,7 +70,7 @@ class DupActivity : Activity() {
         intro()
     }
 
-    override fun onDestroy() { super.onDestroy(); stop = true; bg.shutdownNow() }
+    override fun onDestroy() { super.onDestroy(); stop = true; bg.shutdownNow(); localThumbs.shutdownNow() }
     @Deprecated("") override fun onBackPressed() { if (showing) intro() else super.onBackPressed() }
 
     private fun bottomBar(): View = (window.decorView as ViewGroup).findViewWithTag("bottom")
@@ -76,6 +80,8 @@ class DupActivity : Activity() {
         bottomBar().visibility = View.GONE
         val small = CheckBox(this).apply { text = "작게 줄인 사본도 찾기 (찍은 시각과 그림이 같고 해상도만 작은 것)"; setTextColor(ui.text); isChecked = pf.bool("dup_small", true)
             setOnCheckedChangeListener { _, b -> pf.putBool("dup_small", b) } }
+        val phone = CheckBox(this).apply { text = "휴대폰 안 중복도 찾기 (같은 사진이 휴대폰 두 폴더에 있는 것 — 지우면 휴대폰 휴지통으로)"; setTextColor(ui.text); isChecked = pf.bool("dup_phone", true)
+            setOnCheckedChangeListener { _, b -> pf.putBool("dup_phone", b) } }
         val edit = CheckBox(this).apply { text = "정보만 다른 같은 사진도 찾기 (이름·찍은 시각·그림은 같은데 파일 정보가 조금 달라 크기가 다른 것)"; setTextColor(ui.text); isChecked = pf.bool("dup_edit", true)
             setOnCheckedChangeListener { _, b -> pf.putBool("dup_edit", b) } }
         val rules = Dups.rules(this).filter { it.on }.mapIndexed { i, r -> "${i + 1}. " + Dups.ruleNames[r.key] + (if (r.key == "folder") " (" + Dups.preferred(this).filter { it != Dups.REST }.take(3).joinToString(" > ") { it.trimStart('/') }.ifEmpty { "아직 안 정함" } + (if (Dups.preferred(this).count { it != Dups.REST } > 3) " …" else "") + ")" else "") }
@@ -85,6 +91,7 @@ class DupActivity : Activity() {
             ui.label("• 정확한 중복: 크기·찍은 시각이 같고 파일 내용(앞·가운데·뒤 일부)까지 같은 것\n• 줄인 사본: 같은 사진을 메신저 등으로 줄여 저장한 것 (작은 미리보기를 견줘 그림이 같은 것만)\n• 정보만 다른 같은 사진: 예전 폰 백업처럼 그림은 같은데 파일 정보(EXIF)만 조금 다른 것\n어느 묶음이든 휴대폰 사진의 짝(휴대폰과 같은 폴더에 있는 것)을 먼저 남깁니다.\n찾기만 하고 바로 지우지 않습니다. 묶음마다 남길 것을 보여 드리고, 바꾼 뒤 [지우기]를 누를 때 지웁니다.", 13.5f, ui.sub).apply { layoutParams = ui.lp(top = 8) },
             small.apply { layoutParams = ui.lp(top = 14) },
             edit.apply { layoutParams = ui.lp(top = 6) },
+            phone.apply { layoutParams = ui.lp(top = 6) },
             ui.label("남길 것 고르는 규칙 (위에서부터)", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(top = 18) },
             ui.label(rules.joinToString("\n"), 13.5f, ui.text).apply { layoutParams = ui.lp(top = 6) },
             ui.button("규칙 바꾸기", primary = false) { editRules() }.apply { layoutParams = ui.lp(h = ui.dp(44), top = 10) },
@@ -175,7 +182,7 @@ class DupActivity : Activity() {
         var stName = ""; var stAt = 0L
         val win = ArrayDeque<Pair<Long, Int>>()   // 최근 30초의 (시각, 한 개수) — 기억해 둔 것을 순식간에 넘긴 부분이 어림을 흐리지 않게
         bg.execute {
-            val r = try { Result.success(Dups.scan(this, pf.bool("dup_small", true), pf.bool("dup_edit", true), { stop }) { p ->
+            val r = try { Result.success(Dups.scan(this, pf.bool("dup_small", true), pf.bool("dup_edit", true), pf.bool("dup_phone", true), { stop }) { p ->
                 synchronized(win) {   // 여러 비교 스레드가 함께 부름
                     val now = System.currentTimeMillis()
                     if (p.stage != stName) { stName = p.stage; stAt = now; win.clear() }
@@ -212,7 +219,7 @@ class DupActivity : Activity() {
     private fun update() {
         val drop = groups.flatMap { it.drop }
         val bytes = drop.sumOf { it.it.size }
-        summary.text = "${groups.size}묶음 · 정확한 중복 ${groups.count { it.kind == "same" }} · 줄인 사본 ${groups.count { it.kind == "small" }} · 정보만 다른 것 ${groups.count { it.kind == "edit" }}  — 지울 것: ${StatusBadge.kinds(drop.count { !it.it.video }, drop.count { it.it.video })}  — 누르면 남김/지움이 바뀜"
+        summary.text = "${groups.size}묶음 · 정확한 중복 ${groups.count { it.kind == "same" }} · 줄인 사본 ${groups.count { it.kind == "small" }} · 정보만 다른 것 ${groups.count { it.kind == "edit" }} · 휴대폰 안 ${groups.count { it.kind == "phone" }}  — 지울 것: ${StatusBadge.kinds(drop.count { !it.it.video }, drop.count { it.it.video })}  — 누르면 남김/지움이 바뀜"
         go.text = if (drop.isEmpty()) "지울 것 없음" else "모두 ${drop.size}개 지우기 (${Fmt.size(bytes)})"
         go.isEnabled = drop.isNotEmpty(); byFolder.isEnabled = drop.isNotEmpty()
         adapter.notifyDataSetChanged()
@@ -233,7 +240,7 @@ class DupActivity : Activity() {
                 setOnClickListener { deleteEntries(g.drop, "이 묶음에서 ${g.drop.size}개를 지울까요?", "이 묶음의 '남김' 사진은 그대로 둡니다.") }
             }
             return ui.col(
-                ui.row(ui.label((when (g.kind) { "same" -> "정확한 중복"; "edit" -> "같은 사진 · 정보만 다름"; else -> "줄인 사본" }) + (if (g.entries.any { it.it.video }) " · 동영상" else "") + " · ${g.entries.size}개 · 지울 것 ${Fmt.size(g.drop.sumOf { it.it.size })}", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) },
+                ui.row(ui.label((when (g.kind) { "same" -> "정확한 중복"; "edit" -> "같은 사진 · 정보만 다름"; "phone" -> "휴대폰 안 중복"; else -> "줄인 사본" }) + (if (g.entries.any { it.it.video }) " · 동영상" else "") + " · ${g.entries.size}개 · 지울 것 ${Fmt.size(g.drop.sumOf { it.it.size })}", 13f, ui.accent, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) },
                     one).apply { setPadding(ui.dp(14), ui.dp(8), ui.dp(4), ui.dp(2)) },
                 HorizontalScrollView(this@DupActivity).apply { isHorizontalScrollBarEnabled = false; addView(row) },
             )
@@ -247,7 +254,11 @@ class DupActivity : Activity() {
         val n = minOf(maxOf(g.entries.size, 2), 4)
         val w = (screen / n - ui.dp(8)).coerceIn(ui.dp(160), ui.dp(420))
         val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; setBackgroundColor(ui.panel2) }
-        Thumbs.load(iv, ns, e.it.unitId, e.it.cacheKey, if (w > ui.dp(240)) "m" else "sm")
+        val local = e.it.local
+        if (local != null) {   // 휴대폰 파일: 휴대폰 썸네일
+            val uri = android.net.Uri.parse(local); iv.tag = uri
+            localThumbs.execute { val b = try { contentResolver.loadThumbnail(uri, android.util.Size(w, w), null) } catch (x: Exception) { null }; if (b != null) runOnUiThread { if (!isFinishing && iv.tag == uri) iv.setImageBitmap(b) } }
+        } else Thumbs.load(iv, ns, e.it.unitId, e.it.cacheKey, if (w > ui.dp(240)) "m" else "sm")
         val badge = ui.label(if (keep) "남김" else "지움", 12f, if (keep) ui.onAccent else 0xFFFFFFFF.toInt(), bold = true).apply {
             background = ui.round(if (keep) ui.accent else ui.red, 10); setPadding(ui.dp(8), ui.dp(2), ui.dp(8), ui.dp(2)) }
         val pic = FrameLayout(this).apply {
@@ -349,10 +360,38 @@ class DupActivity : Activity() {
     /** 고른 '지움' 사진들을 시놀로지에서 지움 (확인 창을 거침) — 모두 · 폴더별 · 묶음 하나 공통 */
     private fun deleteEntries(drop: List<Dups.Entry>, title: String, note: String) {
         if (drop.isEmpty()) { Toast.makeText(this, "지울 것이 없습니다", Toast.LENGTH_SHORT).show(); return }
+        val phone = drop.filter { it.it.local != null }; val server = drop - phone.toSet()
+        val where = listOfNotNull(
+            if (server.isEmpty()) null else "서버 ${server.size}장 (${Fmt.size(server.sumOf { it.it.size })}): 시놀로지에서 지웁니다. 공유 폴더 휴지통이 켜져 있으면 DSM 휴지통에서 되살릴 수 있습니다.",
+            if (phone.isEmpty()) null else "휴대폰 ${phone.size}장 (${Fmt.size(phone.sumOf { it.it.size })}): 휴대폰 휴지통으로 옮깁니다. 30일 안에 갤러리 휴지통에서 되살릴 수 있습니다. 안드로이드가 한 번 더 묻습니다.")
         AlertDialog.Builder(this).setTitle(title)
-            .setMessage("시놀로지에서 지웁니다 (${Fmt.size(drop.sumOf { it.it.size })}). 공유 폴더 휴지통이 켜져 있으면 DSM 휴지통에서 되살릴 수 있습니다.\n\n$note")
-            .setPositiveButton("지우기") { _, _ -> runDelete(drop) }
-.setNegativeButton("그만", null).show()
+            .setMessage(where.joinToString("\n\n") + "\n\n$note")
+            .setPositiveButton("지우기") { _, _ ->
+                if (phone.isEmpty()) { runDelete(server); return@setPositiveButton }
+                pendingPhone = phone; pendingServer = server
+                try {
+                    val req = android.provider.MediaStore.createTrashRequest(contentResolver, phone.map { android.net.Uri.parse(it.it.local) }, true)
+                    @Suppress("DEPRECATION") startIntentSenderForResult(req.intentSender, 51, null, 0, 0, 0)
+                } catch (e: Exception) { Toast.makeText(this, "휴대폰 휴지통으로 옮기지 못했습니다: ${e.message}", Toast.LENGTH_LONG).show() }
+            }
+            .setNegativeButton("그만", null).show()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(code: Int, result: Int, data: android.content.Intent?) {
+        @Suppress("DEPRECATION") super.onActivityResult(code, result, data)
+        if (code != 51) return
+        if (result != RESULT_OK) { Toast.makeText(this, "지우지 않았습니다", Toast.LENGTH_SHORT).show(); pendingPhone = emptyList(); pendingServer = emptyList(); return }
+        val gone = pendingPhone.map { it.it.id }.toSet()
+        val bytes = pendingPhone.sumOf { it.it.size }
+        Backup.forget(this, gone.map { -it })   // 휴대폰 파일 번호 = -id
+        Backup.log(this, "중복 정리: 휴대폰 사본 ${gone.size}개를 휴지통으로 (${Fmt.size(bytes)})")
+        Executors.newSingleThreadExecutor().execute { Library.phone(this, force = true) }
+        groups = groups.map { g -> Dups.Group(g.kind, g.entries.filter { it.it.id !in gone }).also { n -> n.keep += g.keep } }.filter { it.entries.size > 1 }
+        cleaned = true
+        val srv = pendingServer; pendingPhone = emptyList(); pendingServer = emptyList()
+        Toast.makeText(this, "휴대폰 사본 ${gone.size}개를 휴지통으로 옮겼습니다 (${Fmt.size(bytes)})", Toast.LENGTH_LONG).show()
+        if (srv.isNotEmpty()) runDelete(srv) else update()
     }
 
     /** 실제로 지우기 — 진행 막대와 자세한 상황(몇 개·크기·지금 지우는 폴더/파일·남은 시간)을 창에 보여 줌. [멈추기] 가능 */

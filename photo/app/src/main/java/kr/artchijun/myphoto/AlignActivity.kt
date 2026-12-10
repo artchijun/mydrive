@@ -73,7 +73,7 @@ class AlignActivity : Activity() {
     private fun phoneDups() {
         val box = ui.col().apply { setPadding(ui.dp(14), ui.dp(4), ui.dp(14), ui.dp(8)) }
         val dlg = AlertDialog.Builder(this).setTitle("휴대폰 안 중복").setView(android.widget.ScrollView(this).apply { addView(box) })
-            .setPositiveButton("닫기", null).create()
+            .setPositiveButton("닫기", null).setNeutralButton("중복 정리에서 지우기") { _, _ -> startActivity(android.content.Intent(this, DupActivity::class.java)) }.create()
         box.addView(ui.label("읽는 중…", 13.5f, ui.sub))
         dlg.show()
         Thread {
@@ -93,7 +93,7 @@ class AlignActivity : Activity() {
     private fun drawDups(box: LinearLayout, pairs: List<Pair<String, List<List<Library.Phone>>>>, total: Int) {
         box.removeAllViews()
         box.addView(ui.label(if (total == 0) "지금은 없습니다." else
-            "같은 사진 ${n(total)}장이 휴대폰 두 폴더에 있습니다. 서버 사본은 하나라 어느 쪽으로도 옮기지 않았습니다. 한쪽을 휴대폰에서 지우면 다음 맞추기 때 정리됩니다.", 13f, ui.sub))
+            "같은 사진 ${n(total)}장이 휴대폰 두 폴더에 있습니다. 서버 사본은 하나라 어느 쪽으로도 옮기지 않았습니다. [중복 정리에서 지우기]를 누르면 한쪽을 휴대폰 휴지통으로 옮길 수 있고, 그러면 다음 맞추기 때 정리됩니다.", 13f, ui.sub))
         val w = ui.dp(76)
         for ((pair, sets) in pairs) {
             val strip = ui.row().apply { setPadding(ui.dp(10), 0, ui.dp(10), ui.dp(10)) }
