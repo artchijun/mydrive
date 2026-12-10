@@ -389,15 +389,15 @@ object Backup {
     }
 
     /** 대조 목록 준비: 백업 폴더 목록은 10분 넘었거나 올릴 곳이 바뀌었으면 새로, 서버 전체 목록은 하루 넘었으면 새로 */
-    private fun serverLists(ctx: Context, halt: () -> Boolean) {
+    private fun serverLists(ctx: Context, halt: () -> Boolean, backupOnly: Boolean = false) {
         // 앱 화면이 같은 목록을 읽고 있으면 끝날 때까지 기다림 (덜 읽은 목록으로 대조하면 이미 있는 것도 다시 올리게 됨)
         fun waitOther(scope: Int) { val t0 = System.currentTimeMillis(); while (Library.isRefreshing(scope) && !halt() && System.currentTimeMillis() - t0 < 5 * 60_000L) Thread.sleep(300) }
         waitOther(Library.BACKUP); waitOther(Library.ALL)
         if (Library.backupRoot(ctx).isNotEmpty() && (!Library.hasServer(ctx, Library.BACKUP) || System.currentTimeMillis() - Library.serverAt(ctx, Library.BACKUP) > 10 * 60_000L)) {
             current = Progress(0, 0, "서버의 백업 폴더 목록 읽는 중", 0, 0)
-            try { Library.refreshServer(ctx, Library.BACKUP, halt) } catch (e: Exception) { log(ctx, "백업 폴더 목록을 읽지 못함: ${e.message}") }   // 아직 폴더가 없으면 그냥 지나감
+            try { Library.refreshServer(ctx, Library.BACKUP, halt) { k, nf -> current = Progress(0, 0, "서버의 백업 폴더 목록 읽는 중 ${"%,d".format(k)}장" + (if (nf < 0) " · 폴더 ${-nf}개" else ""), 0, 0) } } catch (e: Exception) { log(ctx, "백업 폴더 목록을 읽지 못함: ${e.message}") }   // 아직 폴더가 없으면 그냥 지나감
         }
-        if (!Library.hasServer(ctx, Library.ALL) || System.currentTimeMillis() - Library.serverAt(ctx, Library.ALL) > 24 * 3600_000L) {
+        if (!backupOnly && (!Library.hasServer(ctx, Library.ALL) || System.currentTimeMillis() - Library.serverAt(ctx, Library.ALL) > 24 * 3600_000L)) {
             log(ctx, "서버 전체 사진 목록 읽는 중 (이미 있는 사진을 다시 올리지 않으려고, 하루에 한 번)")
             try { Library.refreshServer(ctx, Library.ALL, halt) { k, t -> current = Progress(0, 0, "서버 전체 목록 읽는 중 ${"%,d".format(k)}/${"%,d".format(t)}", 0, 0) } }
             catch (e: Exception) { log(ctx, "서버 전체 목록을 읽지 못함: ${e.message}") }
@@ -423,22 +423,26 @@ object Backup {
         if (st.root.isEmpty()) throw IllegalStateException("올릴 기기 폴더 이름을 먼저 정해 주세요")
         if (!synchronized(runLock) { if (running) false else { running = true; true } }) throw IllegalStateException("백업하는 중입니다. 끝난 뒤에 해 주세요")
         try {
+            current = Progress(0, 0, "휴대폰 사진 목록 확인 중", 0, 0)
             scan(ctx)
             return follow(ctx, Photos(ctx), Photos.TEAM, db(ctx), st, halt, all = true, dry = dry) ?: Align(emptyMap(), 0, 0)
-        } finally { running = false }
+        } finally { running = false; current = null }
     }
 
+    private class F(val key: Long, val video: Boolean, val rel: String, val name: String, val size: Long, val taken: Long, val tries: Int)
+    private class Job(val f: F, val srvId: Long, val from: Long)
+    /** 바로 전 미리보기의 계획 (15분 안에 [옮기기]를 누르면 다시 견주지 않고 그대로 씀) */
+    @Volatile private var lastPlan: Triple<Long, Map<String, List<Job>>, Align>? = null
     private fun follow(ctx: Context, ph: Photos, ns: String, d: SQLiteDatabase, st: Settings, halt: () -> Boolean, all: Boolean = false, dry: Boolean = false): Align? {
-        class F(val key: Long, val video: Boolean, val rel: String, val name: String, val size: Long, val taken: Long, val tries: Int)
+        if (all && !dry) lastPlan?.let { (t, j, a) -> if (System.currentTimeMillis() - t < 15 * 60_000L) { lastPlan = null; return moveJobs(ctx, ph, ns, d, st, halt, j, a) } }
         val rows = d.rawQuery("SELECT id, video, rel, name, size, taken, follow FROM media WHERE " + (if (all) "state=$DONE" else "follow>0"), null).use { c ->
             List(c.count) { c.moveToNext(); F(c.getLong(0), c.getInt(1) == 1, c.getString(2) ?: "", c.getString(3) ?: "", c.getLong(4), c.getLong(5), c.getInt(6)) } }
         if (rows.isEmpty()) return Align(emptyMap(), 0, 0)
         fun clear(key: Long) { if (!dry) d.execSQL("UPDATE media SET follow=0 WHERE id=$key") }
         if (!all && (!st.followMoves || st.root.isEmpty())) { rows.forEach { clear(it.key) }; return null }
-        serverLists(ctx, halt)
+        serverLists(ctx, halt, backupOnly = all)
         if (halt()) return null
         val root = "/" + st.root + "/"
-        class Job(val f: F, val srvId: Long, val from: Long)
         val jobs = HashMap<String, ArrayList<Job>>()   // 옮길 서버 폴더 경로 → 사진들
         val idsIn = HashMap<Long, HashMap<String, Long>>()   // 서버 폴더 → (이름 → 서버 번호)
         fun ids(folder: Long) = idsIn.getOrPut(folder) {
@@ -457,8 +461,9 @@ object Backup {
         var dup = 0
         // 기기 폴더 안의 서버 사본은 어디에 있든(옛 백업 폴더 포함) 휴대폰과 같은 자리로 옮김 — 사용자가 그렇게 정함
         val pairs = HashMap<String, Int>(); val kept = HashMap<String, Int>()
-        for (f in rows) {
+        for ((k, f) in rows.withIndex()) {
             if (halt()) return null
+            if (all && k % 100 == 0) current = Progress(0, 0, "서버 사진과 견주는 중 ${"%,d".format(k)} / ${"%,d".format(rows.size)}장", 0, 0)
             val p1 = Library.Phone(f.key, f.video, f.rel, f.name, f.size, f.taken)
             val m = Library.matchOnServer(ctx, p1, Library.BACKUP)
             if (m == null) { clear(f.key); continue }                      // 서버에 아직 없음 → 올릴 때 새 폴더로 올라감
@@ -472,7 +477,13 @@ object Backup {
             pairs["$cur\t$want"] = (pairs["$cur\t$want"] ?: 0) + 1
         }
         val plan = Align(jobs.mapValues { it.value.size }, dup, rows.size, pairs, kept)
-        if (dry) return plan
+        if (dry) { if (all) lastPlan = Triple(System.currentTimeMillis(), jobs, plan); return plan }
+        return moveJobs(ctx, ph, ns, d, st, halt, jobs, plan)
+    }
+
+    /** 계획대로 서버에서 옮김 */
+    private fun moveJobs(ctx: Context, ph: Photos, ns: String, d: SQLiteDatabase, st: Settings, halt: () -> Boolean, jobs: Map<String, List<Job>>, plan: Align): Align {
+        val root = "/" + st.root + "/"
         var moved = 0
         for ((path, list) in jobs) {
             if (halt()) return plan
@@ -481,18 +492,21 @@ object Backup {
                 val fid = ph.folderByPath(ns, path, true)!!
                 for (part in list.chunked(500)) {
                     if (halt()) return plan
+                    fun say(extra: String) { current = Progress(0, 0, "서버에서 옮기는 중 ${"%,d".format(moved)} / ${"%,d".format(plan.total)}장\n폴더: ${path.removePrefix(root)}\n$extra", 0, 0) }
+                    say("서버에 ${part.size}장 옮기기를 보내는 중")
                     val t = ph.syno.call("$ns.BackgroundTask.File", "move", 1, mapOf("item_id" to part.map { it.srvId }, "folder_id" to emptyList<Long>(), "target_folder_id" to fid, "action" to "skip"))
                     val tid = t.optJSONObject("task_info")?.optLong("id") ?: 0
                     // 서버가 뒤에서 옮김 → 끝날 때까지 잠깐 기다림 (상태를 못 읽어도 아래에서 실제로 옮겨졌는지 확인함)
                     for (i in 0 until 600) {   // 0.5초마다, 5분까지
                         Thread.sleep(500)
+                        if (i % 2 == 1) say("서버가 ${part.size}장을 옮기는 중… ${(i + 1) / 2}초")
                         val stt = try { ph.syno.call("SYNO.Foto.BackgroundTask.Info", "get_status", 1, mapOf("id" to listOf(tid))).optJSONArray("list")?.optJSONObject(0)?.optString("status") } catch (e: Exception) { null }
                         if (stt == null && i >= 8) break
                         if (stt == "done") break
                     }
                     moved += part.size
-                    current = Progress(0, 0, "서버에서 옮기는 중 ${"%,d".format(moved)} / ${"%,d".format(plan.total)}장 (${path.substringAfterLast('/')})", 0, 0)
                 }
+                current = Progress(0, 0, "서버에서 옮기는 중 ${"%,d".format(moved)} / ${"%,d".format(plan.total)}장\n폴더: ${path.removePrefix(root)}\n옮겨졌는지 확인하는 중", 0, 0)
                 val now = listNames(ph, ns, fid)
                 var ok = 0
                 val done = ArrayList<Triple<Long, Long, String>>()
