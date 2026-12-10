@@ -176,7 +176,7 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
         if (sub2) r.addView(ui.iconBtn(Glyph("back", ui.text), "뒤로") { back() })
         else if (icon != null) r.addView(glyph(icon, ui.accent).apply { (layoutParams as LinearLayout.LayoutParams).rightMargin = dp(12) })
         val t = ui.col(ui.label(title, 16.5f, ui.text, bold = true).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.MIDDLE })
-        if (!sub.isNullOrEmpty()) t.addView(ui.label(sub, 12.5f, ui.sub).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
+        if (!sub.isNullOrEmpty() && sub != title) t.addView(ui.label(sub, 12.5f, ui.sub).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END })
         t.layoutParams = ui.lp(0, weight = 1f).apply { if (sub2) leftMargin = dp(4) }
         r.addView(t)
         body.addView(r)
@@ -230,7 +230,7 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
     }
 
     private fun toggleRow(p: Part.Toggle) {
-        val r = ui.row().apply { setPadding(dp(22), dp(10), dp(16), dp(10)); minimumHeight = dp(52); background = ui.press(null) }
+        val r = ui.row().apply { setPadding(dp(18), dp(9), dp(12), dp(9)); minimumHeight = dp(48); background = ui.press(null) }
         r.addView(if (p.icon != null) glyph(p.icon, ui.sub) else View(a).apply { layoutParams = LinearLayout.LayoutParams(dp(22), dp(22)) })
         r.addView(textCol(p.title, p.sub, ui.text))
         r.addView(Switch(a).apply { isChecked = p.on; isClickable = false; isFocusable = false; layoutParams = LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) } })
