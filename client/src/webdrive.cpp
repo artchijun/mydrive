@@ -155,8 +155,18 @@ bool RcloneCreate(const std::string& remote, const std::string& type, std::strin
     std::lock_guard<std::mutex> g(g_rcMu);
     std::wstring log = RcloneDir() + L"\\config-" + W(remote) + L".log";
     // 브라우저가 열리고, 로그인·허용을 마치면 끝남 (최대 10분)
-    std::wstring cmd = L"\"" + exe + L"\" config create " + W(remote) + L" " + W(type) + (type == "drive" ? L" scope=drive" : L"") +
-                       L" --config \"" + RcloneConf() + L"\"";
+    std::wstring cmd = L"\"" + exe + L"\" config create " + W(remote) + L" " + W(type) + (type == "drive" ? L" scope=drive" : L"");
+    // 내 전용 앱 열쇠가 있으면 씀 (rclone 공용 열쇠는 구글이 신규 로그인을 자주 막음)
+    // client-<type>.txt : 첫 줄 client_id, 둘째 줄 client_secret
+    {
+        std::string t = ReadTail(RcloneDir() + L"\\client-" + W(type) + L".txt", 4096), id, sec;
+        size_t a = 0;
+        auto line = [&](std::string& o) { size_t b = t.find('\n', a); o = t.substr(a, b == std::string::npos ? std::string::npos : b - a);
+            while (!o.empty() && (o.back() == '\r' || o.back() == ' ')) o.pop_back(); a = b == std::string::npos ? t.size() : b + 1; };
+        line(id); line(sec);
+        if (!id.empty()) cmd += L" client_id=" + W(id) + (sec.empty() ? L"" : L" client_secret=" + W(sec));
+    }
+    cmd += L" --config \"" + RcloneConf() + L"\"";
     DWORD rc = RunHidden(cmd, true, log, nullptr, 600000);
     if (rc != 0) {
         if (err) { std::string t = ReadTail(log, 400); *err = rc == (DWORD)-2 ? "10분 안에 로그인을 마치지 않음" : "로그인하지 못함" + (t.empty() ? "" : ": " + t); }
