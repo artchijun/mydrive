@@ -1184,6 +1184,7 @@ static void DrawSumTab(Rect r) {
 }
 
 // ---------- 웹드라이브 탭: 등록된 웹드라이브를 붙이고 떼기 ----------
+static bool IsCloudConn(const Conn& c) { return c.name.rfind("~rc:", 0) == 0; }   // 구글 드라이브·원드라이브 (rclone)
 static int WebState(const Conn& c, std::wstring& st, Color& sc, int& up) {   // 0 끊김 · 1 붙이는 중 · 2 붙어 있음 · 3 NAS 연결 안 됨
     up = 0;
     for (auto& w : g_webdrives) if (w->cfg().name == c.name) {
@@ -1198,7 +1199,6 @@ static int WebState(const Conn& c, std::wstring& st, Color& sc, int& up) {   // 
 #define WM_APP_CLOUD (WM_APP + 41)
 static std::string g_cloudPick;      // 드라이브 문자를 고르는 중인 종류 (drive / onedrive)
 static std::string g_cloudBusy;      // 브라우저에서 로그인 중인 종류
-static bool IsCloudConn(const Conn& c) { return c.name.rfind("~rc:", 0) == 0; }
 static std::string CloudType(const Conn& c) { size_t a = c.name.find(':', 4); return a == std::string::npos ? "" : c.name.substr(4, a - 4); }
 static const wchar_t* CloudName(const std::string& t) { return t == "drive" ? L"Google Drive" : t == "onedrive" ? L"OneDrive" : L"클라우드"; }
 static Color CloudColor(const std::string& t) { return t == "drive" ? Hex(0xFF34A853) : Hex(0xFF2B88D8); }
