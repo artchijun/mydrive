@@ -498,6 +498,10 @@ enum Hit {
     H_WEBTOG = 8100,       // + 웹드라이브 번호 ([연결] / [연결 끊기])
     H_WEBOPEN = 8200,      // + 웹드라이브 번호 (탐색기로 열기)
     H_WEBADD = 8300,       // 웹드라이브 추가 (설정)
+    H_CLOUDADD = 8310,     // +0 구글 드라이브 · +1 원드라이브 추가
+    H_LETTERX = 8350,      // 드라이브 문자 고르기 취소
+    H_LETTER = 8400,       // + 문자 (A=0 … Z=25): 클라우드를 붙일 드라이브 문자
+    H_WEBDEL = 8500,       // + 웹드라이브 번호 (구글 드라이브·원드라이브 빼기)
 };
 static HWND g_popTip;
 static ui::Canvas g_cv;
@@ -1183,23 +1187,109 @@ static void DrawSumTab(Rect r) {
 static int WebState(const Conn& c, std::wstring& st, Color& sc, int& up) {   // 0 끊김 · 1 붙이는 중 · 2 붙어 있음 · 3 NAS 연결 안 됨
     up = 0;
     for (auto& w : g_webdrives) if (w->cfg().name == c.name) {
-        if (!w->Mounted()) { st = w->Online() ? L"붙이는 중" : L"NAS 연결 안 됨"; sc = w->Online() ? col::Blue() : col::Red(); return w->Online() ? 1 : 3; }
+        if (!w->Mounted()) { bool on = w->Online() || IsCloudConn(c); st = w->Online() ? L"붙이는 중" : IsCloudConn(c) ? L"붙이는 중" : L"NAS 연결 안 됨"; sc = on ? col::Blue() : col::Red(); return on ? 1 : 3; }
         if (!w->Online()) { st = L"붙어 있음 · NAS 연결 안 됨"; sc = col::Red(); return 3; }
         up = w->Uploading();
         st = up ? Fmt(L"올리는 중 %d개", up) : L"붙어 있음"; sc = up ? col::Blue() : col::Green(); return 2;
     }
     st = L"끊김"; sc = col::Muted(); return 0;
 }
+// ---------- 구글 드라이브 · 원드라이브 (rclone) ----------
+#define WM_APP_CLOUD (WM_APP + 41)
+static std::string g_cloudPick;      // 드라이브 문자를 고르는 중인 종류 (drive / onedrive)
+static std::string g_cloudBusy;      // 브라우저에서 로그인 중인 종류
+static bool IsCloudConn(const Conn& c) { return c.name.rfind("~rc:", 0) == 0; }
+static std::string CloudType(const Conn& c) { size_t a = c.name.find(':', 4); return a == std::string::npos ? "" : c.name.substr(4, a - 4); }
+static const wchar_t* CloudName(const std::string& t) { return t == "drive" ? L"Google Drive" : t == "onedrive" ? L"OneDrive" : L"클라우드"; }
+static Color CloudColor(const std::string& t) { return t == "drive" ? Hex(0xFF34A853) : Hex(0xFF2B88D8); }
+struct CloudDone { std::string type, remote, err; wchar_t letter; bool ok; };
+// 고른 문자로: 브라우저 로그인 (rclone config create) → 끝나면 WM_APP_CLOUD
+static void CloudLogin(const std::string& type, wchar_t letter) {
+    std::string base = type == "drive" ? "gdrive" : "onedrive", remote = base;
+    for (int k = 2;; k++) {
+        bool used = false;
+        for (auto& c : g_cfg.conns) if (IsCloudConn(c) && c.name.substr(c.name.find(':', 4) + 1) == remote) used = true;
+        if (!used) break;
+        remote = base + std::to_string(k);
+    }
+    g_cloudPick.clear(); g_cloudBusy = type;
+    if (g_pop) InvalidateRect(g_pop, nullptr, FALSE);
+    std::thread([type, remote, letter] {
+        auto* d = new CloudDone{type, remote, "", letter, false};
+        d->ok = RcloneCreate(remote, type, &d->err);
+        if (!PostMessageW(g_main, WM_APP_CLOUD, 0, (LPARAM)d)) delete d;
+    }).detach();
+}
+static void OnCloudDone(CloudDone* d) {
+    g_cloudBusy.clear();
+    if (d->ok) {
+        Conn c; c.name = "~rc:" + d->type + ":" + d->remote; c.web = true; c.mount = std::wstring(1, d->letter) + L":"; c.label = CloudName(d->type);
+        g_cfg.conns.push_back(c);
+        SaveCfg();
+        StartWebDrive(g_cfg.conns.back());
+        AddAlert(A_SETTINGS, std::wstring(CloudName(d->type)) + L" 로그인 · 웹드라이브로 붙임", c.mount);
+    } else {
+        AddAlert(A_ERROR, std::wstring(CloudName(d->type)) + L" 연결 못 함", W(d->err));
+        MessageBoxW(g_pop ? g_pop : g_main, (std::wstring(CloudName(d->type)) + L"에 연결하지 못했습니다.\n\n" + W(d->err)).c_str(), L"Mydrive", MB_ICONWARNING | MB_TOPMOST);
+    }
+    if (g_pop) InvalidateRect(g_pop, nullptr, FALSE);
+}
+static void CloudRemove(int i) {
+    if (i < 0 || i >= (int)g_cfg.conns.size() || !IsCloudConn(g_cfg.conns[i])) return;
+    Conn c = g_cfg.conns[i];
+    std::wstring m = std::wstring(CloudName(CloudType(c))) + L" (" + WebMount(c) + L")을 목록에서 뺍니다.\n클라우드의 파일은 그대로 있고, 이 PC에 남은 로그인 정보만 지웁니다.\n\n뺄까요?";
+    if (MessageBoxW(g_pop, m.c_str(), L"Mydrive", MB_OKCANCEL | MB_ICONQUESTION | MB_TOPMOST) != IDOK) return;
+    auto it = std::find_if(g_webdrives.begin(), g_webdrives.end(), [&](auto& w) { return w->cfg().name == c.name; });
+    if (it != g_webdrives.end()) { SetCursor(LoadCursorW(nullptr, IDC_WAIT)); (*it)->Stop(); g_webdrives.erase(it); }
+    g_cfg.conns.erase(g_cfg.conns.begin() + i);
+    SaveCfg();
+    std::string remote = c.name.substr(c.name.find(':', 4) + 1);
+    std::thread([remote] { RcloneDelete(remote); }).detach();
+    AddAlert(A_SETTINGS, std::wstring(CloudName(CloudType(c))) + L" 뺌", WebMount(c));
+}
+
 static void DrawWebTab(Rect r) {
-    // 머리: 설명 + [추가]
-    Rect hd{r.l, r.t, r.r, r.t + 66};
+    // 머리: 설명 + [＋ Google Drive] [＋ OneDrive] [＋ NAS 폴더]
+    Rect hd{r.l, r.t, r.r, r.t + 100};
     Card(hd);
     g_cv.Icon(0xEDA2, {hd.l + 14, hd.t + 10, hd.l + 34, hd.t + 30}, col::Purple(), 15);
-    g_cv.Text(L"웹드라이브", {hd.l + 42, hd.t + 9, hd.r - 110, hd.t + 28}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
-    g_cv.Text(L"PC에 파일을 두지 않고 NAS 폴더를 드라이브로 붙입니다", {hd.l + 42, hd.t + 28, hd.r - 110, hd.t + 44}, col::Muted(), {10.5f});
-    g_cv.Text(L"끊어도 NAS의 파일은 그대로입니다", {hd.l + 42, hd.t + 44, hd.r - 110, hd.t + 60}, col::Muted(), {10.5f});
-    Btn(H_WEBADD, {hd.r - 96, hd.t + 20, hd.r - 12, hd.t + 46}, L"추가", 0xE710, L"설정을 열어 웹드라이브를 새로 등록합니다 (NAS 폴더 · 드라이브 문자)", 0, 11.5f);
+    g_cv.Text(L"웹드라이브", {hd.l + 42, hd.t + 9, hd.r - 12, hd.t + 28}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+    g_cv.Text(L"PC에 파일을 두지 않고 NAS·클라우드를 드라이브로 붙입니다", {hd.l + 42, hd.t + 28, hd.r - 12, hd.t + 44}, col::Muted(), {10.5f});
+    g_cv.Text(L"끊어도 NAS·클라우드의 파일은 그대로입니다", {hd.l + 42, hd.t + 44, hd.r - 12, hd.t + 60}, col::Muted(), {10.5f});
+    {
+        float bx = hd.l + 14, by = hd.t + 66;
+        auto add = [&](int id, const wchar_t* t, int glyph, const wchar_t* tip) {
+            float w = BtnW(t, glyph, 11.5f, 12);
+            Btn(id, {bx, by, bx + w, by + 26}, t, glyph, tip, 0, 11.5f);
+            bx += w + 6;
+        };
+        add(H_CLOUDADD + 0, L"Google Drive", 0xE753, L"구글 계정으로 로그인해 구글 드라이브를 드라이브 문자로 붙입니다 (문자는 다음에 고름)");
+        add(H_CLOUDADD + 1, L"OneDrive", 0xE753, L"마이크로소프트 계정으로 로그인해 원드라이브를 드라이브 문자로 붙입니다 (문자는 다음에 고름)");
+        add(H_WEBADD, L"NAS 폴더", 0xE710, L"설정을 열어 NAS 폴더를 웹드라이브로 새로 등록합니다 (NAS 폴더 · 드라이브 문자)");
+    }
     float y = hd.b + 10;
+    if (!g_cloudPick.empty()) {   // 드라이브 문자 고르기
+        std::wstring used; for (auto& c : g_cfg.conns) if (c.web && c.mount.size() == 2) used += (wchar_t)towupper(c.mount[0]);
+        std::wstring fl; for (wchar_t ch : FreeDriveLetters()) if (used.find(ch) == std::wstring::npos) fl += ch;
+        int perRow = std::max(1, (int)((r.w() - 28) / 40));
+        int rows = ((int)fl.size() + perRow - 1) / perRow;
+        Rect pr{r.l, y, r.r, y + 52 + rows * 38.f};
+        g_cv.Fill(pr, Hex(0x262B88D8), 10); g_cv.Stroke(pr, Hex(0x662B88D8), 10);
+        g_cv.Text(std::wstring(CloudName(g_cloudPick)) + L"을 붙일 드라이브 문자를 고르세요", {pr.l + 14, pr.t + 10, pr.r - 80, pr.t + 30}, col::Text(), {12, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+        Btn(H_LETTERX, {pr.r - 72, pr.t + 8, pr.r - 12, pr.t + 32}, L"취소", 0, L"고르지 않고 닫습니다", 0, 11);
+        for (size_t k = 0; k < fl.size(); k++) {
+            float cx = pr.l + 14 + (k % perRow) * 40.f, cy = pr.t + 42 + (k / perRow) * 38.f;
+            Btn(H_LETTER + (fl[k] - L'A'), {cx, cy, cx + 34, cy + 30}, std::wstring(1, fl[k]) + L":", 0, std::wstring(1, fl[k]) + L": 로 붙이기 — 누르면 브라우저에서 로그인", 0, 12);
+        }
+        y = pr.b + 10;
+    } else if (!g_cloudBusy.empty()) {   // 로그인 기다림
+        Rect br{r.l, y, r.r, y + 54};
+        g_cv.Fill(br, Hex(0x262B88D8), 10);
+        g_cv.Icon(0xE895, {br.l + 12, br.t, br.l + 32, br.b}, col::Blue(), 14);
+        g_cv.Text(std::wstring(CloudName(g_cloudBusy)) + L" — 브라우저에서 로그인하고 허용해 주세요", {br.l + 40, br.t + 9, br.r - 10, br.t + 28}, col::Text(), {12, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+        g_cv.Text(L"끝나면 저절로 드라이브로 붙습니다 (처음에는 rclone 을 받느라 조금 걸림)", {br.l + 40, br.t + 28, br.r - 10, br.t + 46}, col::Muted(), {11});
+        y = br.b + 10;
+    }
     if (!WinFspInstalled()) {
         Rect wr{r.l, y, r.r, y + 40};
         g_cv.Fill(wr, Hex(0x33F5B448), 9);
@@ -1226,7 +1316,10 @@ static void DrawWebTab(Rect r) {
         Rect cr{cd.l + 36 + nw, cd.t + 12, cd.l + 36 + nw + cw, cd.t + 28};
         g_cv.Fill(cr, Hex(0x33C08BFF), 8);
         g_cv.Text(chip, cr, col::Purple(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-        g_cv.Text(L"NAS '" + W(c.name) + L"'  ↔  " + where, {cd.l + 30, cd.t + 34, cd.r - 200, cd.t + 54}, col::Muted(), {11});
+        if (IsCloudConn(c)) {
+            g_cv.Icon(0xE753, {cd.l + 30, cd.t + 34, cd.l + 46, cd.t + 54}, CloudColor(CloudType(c)), 12);
+            g_cv.Text(std::wstring(CloudName(CloudType(c))) + L"  ↔  " + where, {cd.l + 50, cd.t + 34, cd.r - 200, cd.t + 54}, col::Muted(), {11});
+        } else g_cv.Text(L"NAS '" + W(c.name) + L"'  ↔  " + where, {cd.l + 30, cd.t + 34, cd.r - 200, cd.t + 54}, col::Muted(), {11});
         g_cv.Text(st, {cd.r - 196, cd.t + 34, cd.r - 12, cd.t + 54}, sc, {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
         // 오른쪽 위: [열기] [연결 끊기 / 연결]
         bool on = s != 0;
@@ -1235,6 +1328,7 @@ static void DrawWebTab(Rect r) {
             on ? (up ? L"드라이브를 뗍니다. 지금 올리는 파일은 다 올린 뒤에 뗍니다. NAS의 파일은 그대로입니다." : L"드라이브를 뗍니다. 고치던 파일은 NAS에 올린 뒤 뗍니다. NAS의 파일은 그대로입니다.")
                : L"드라이브를 다시 붙입니다 (NAS 목록을 받아 1~2초 뒤 탐색기에 보임)", on ? 0 : 2, 11.5f);
         if (s == 2) Btn(H_WEBOPEN + i, {cd.r - 172, cd.t + 9, cd.r - 110, cd.t + 33}, L"열기", 0xE838, L"탐색기에서 " + where + L" 열기", 0, 11.5f);
+        if (IsCloudConn(c) && s == 0) Btn(H_WEBDEL + i, {cd.r - 172, cd.t + 9, cd.r - 110, cd.t + 33}, L"빼기", 0xE74D, L"목록에서 뺍니다. 클라우드의 파일은 그대로이고, 이 PC의 로그인 정보만 지웁니다.", 0, 11.5f);
         y = cd.b + 8;
     }
     if (!n) {
@@ -1609,6 +1703,14 @@ static void OnClick(int id) {
     else if (id == H_SET) OpenSettings();
     else if (id >= H_TAB0 && id <= H_TAB3) { g_tab = id - H_TAB0; g_legend = false; }
     else if (id == H_WEBADD) OpenSettings();
+    else if (id == H_CLOUDADD || id == H_CLOUDADD + 1) {
+        if (!g_cloudBusy.empty()) { MessageBoxW(g_pop, L"다른 클라우드 로그인을 기다리는 중입니다. 브라우저에서 마치거나 잠시 뒤 다시 해 주세요.", L"Mydrive", MB_ICONINFORMATION | MB_TOPMOST); return; }
+        if (!WinFspInstalled()) { MessageBoxW(g_pop, L"WinFsp가 깔려 있지 않아 드라이브로 붙일 수 없습니다.\n설정 → 웹드라이브 작업에서 WinFsp를 설치하세요.", L"Mydrive", MB_ICONINFORMATION | MB_TOPMOST); return; }
+        g_cloudPick = id == H_CLOUDADD ? "drive" : "onedrive";
+    }
+    else if (id == H_LETTERX) g_cloudPick.clear();
+    else if (id >= H_LETTER && id < H_LETTER + 26 && !g_cloudPick.empty()) CloudLogin(g_cloudPick, (wchar_t)(L'A' + id - H_LETTER));
+    else if (id >= H_WEBDEL && id < H_WEBDEL + 100) CloudRemove(id - H_WEBDEL);
     else if (id >= H_WEBTOG && id < H_WEBTOG + 100) WebToggle(id - H_WEBTOG);
     else if (id >= H_WEBOPEN && id < H_WEBOPEN + 100 && id - H_WEBOPEN < (int)g_cfg.conns.size()) {
         std::wstring m = WebMount(g_cfg.conns[id - H_WEBOPEN]);

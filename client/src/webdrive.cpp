@@ -79,6 +79,97 @@ std::wstring FreeDriveLetters() {
     return s;
 }
 
+// ---------- rclone ----------
+std::wstring RcloneDir() {
+    PWSTR p = nullptr; std::wstring s;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &p))) s = p;
+    CoTaskMemFree(p);
+    s += L"\\Mydrive\\rclone";
+    SHCreateDirectoryExW(nullptr, s.c_str(), nullptr);
+    return s;
+}
+static std::wstring FindRclone(const std::wstring& dir) {
+    if (GetFileAttributesW((dir + L"\\rclone.exe").c_str()) != INVALID_FILE_ATTRIBUTES) return dir + L"\\rclone.exe";
+    WIN32_FIND_DATAW fd; HANDLE h = FindFirstFileW((dir + L"\\rclone-v*").c_str(), &fd);
+    std::wstring best;
+    if (h != INVALID_HANDLE_VALUE) {
+        do if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            std::wstring e = dir + L"\\" + fd.cFileName + L"\\rclone.exe";
+            if (GetFileAttributesW(e.c_str()) != INVALID_FILE_ATTRIBUTES && e > best) best = e;   // 판 번호가 큰 것
+        } while (FindNextFileW(h, &fd));
+        FindClose(h);
+    }
+    return best;
+}
+// 창 없이 실행. wait: 끝날 때까지 기다리고 나간 코드를 돌려줌 (-1 = 실행 못 함). out: 화면 출력을 이 파일로
+static DWORD RunHidden(std::wstring cmd, bool wait, const std::wstring& out = L"", HANDLE* proc = nullptr, DWORD waitMs = INFINITE) {
+    STARTUPINFOW si{sizeof si}; PROCESS_INFORMATION pi{};
+    HANDLE f = INVALID_HANDLE_VALUE;
+    if (!out.empty()) {
+        SECURITY_ATTRIBUTES sa{sizeof sa, nullptr, TRUE};
+        f = CreateFileW(out.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, &sa, CREATE_ALWAYS, 0, nullptr);
+        if (f != INVALID_HANDLE_VALUE) { si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = si.hStdError = f; si.hStdInput = GetStdHandle(STD_INPUT_HANDLE); }
+    }
+    BOOL ok = CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, f != INVALID_HANDLE_VALUE, CREATE_NO_WINDOW, nullptr, RcloneDir().c_str(), &si, &pi);
+    if (f != INVALID_HANDLE_VALUE) CloseHandle(f);
+    if (!ok) return (DWORD)-1;
+    CloseHandle(pi.hThread);
+    DWORD code = 0;
+    if (wait) { WaitForSingleObject(pi.hProcess, waitMs); if (!GetExitCodeProcess(pi.hProcess, &code)) code = (DWORD)-1; if (code == STILL_ACTIVE) { TerminateProcess(pi.hProcess, 1); code = (DWORD)-2; } }
+    if (proc) *proc = pi.hProcess; else CloseHandle(pi.hProcess);
+    return code;
+}
+static std::string ReadTail(const std::wstring& f, size_t n = 600) {
+    HANDLE h = CreateFileW(f.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return "";
+    LARGE_INTEGER sz{}; GetFileSizeEx(h, &sz);
+    int64_t off = std::max<int64_t>(0, sz.QuadPart - (int64_t)n);
+    SetFilePointerEx(h, LARGE_INTEGER{{(DWORD)(off & 0xffffffff), (LONG)(off >> 32)}}, nullptr, FILE_BEGIN);
+    std::string b((size_t)(sz.QuadPart - off), '\0'); DWORD got = 0;
+    ReadFile(h, b.data(), (DWORD)b.size(), &got, nullptr); CloseHandle(h);
+    b.resize(got);
+    return b;
+}
+static std::mutex g_rcMu;   // 받기·설정을 한 번에 하나만
+std::wstring RcloneExe(bool download, std::string* err) {
+    std::lock_guard<std::mutex> g(g_rcMu);
+    std::wstring dir = RcloneDir(), e = FindRclone(dir);
+    if (!e.empty() || !download) { if (e.empty() && err) *err = "rclone 이 아직 없음"; return e; }
+    // 공식 사이트에서 받아 풂 (Windows 에 들어 있는 tar 로)
+    std::wstring zip = dir + L"\\rclone-current.zip";
+    Http h(L"https://downloads.rclone.org", ""); h.plain = true;
+    Resp r = h.Download("/rclone-current-windows-amd64.zip", {}, zip);
+    if (!r.ok()) { if (err) *err = "rclone 을 받지 못함 (" + (r.error.empty() ? std::to_string(r.status) : r.error) + ")"; return L""; }
+    SetFileAttributesW(zip.c_str(), FILE_ATTRIBUTE_NORMAL);
+    wchar_t sys[MAX_PATH]; GetSystemDirectoryW(sys, MAX_PATH);
+    DWORD rc = RunHidden(L"\"" + std::wstring(sys) + L"\\tar.exe\" -xf \"" + zip + L"\" -C \"" + dir + L"\"", true, L"", nullptr, 120000);
+    DeleteFileW(zip.c_str());
+    e = FindRclone(dir);
+    if (e.empty() && err) *err = "rclone 을 풀지 못함 (tar " + std::to_string((int)rc) + ")";
+    return e;
+}
+static std::wstring RcloneConf() { return RcloneDir() + L"\\rclone.conf"; }
+bool RcloneCreate(const std::string& remote, const std::string& type, std::string* err) {
+    std::wstring exe = RcloneExe(true, err);
+    if (exe.empty()) return false;
+    std::lock_guard<std::mutex> g(g_rcMu);
+    std::wstring log = RcloneDir() + L"\\config-" + W(remote) + L".log";
+    // 브라우저가 열리고, 로그인·허용을 마치면 끝남 (최대 10분)
+    std::wstring cmd = L"\"" + exe + L"\" config create " + W(remote) + L" " + W(type) + (type == "drive" ? L" scope=drive" : L"") +
+                       L" --config \"" + RcloneConf() + L"\"";
+    DWORD rc = RunHidden(cmd, true, log, nullptr, 600000);
+    if (rc != 0) {
+        if (err) { std::string t = ReadTail(log, 400); *err = rc == (DWORD)-2 ? "10분 안에 로그인을 마치지 않음" : "로그인하지 못함" + (t.empty() ? "" : ": " + t); }
+        RcloneDelete(remote);
+        return false;
+    }
+    return true;
+}
+void RcloneDelete(const std::string& remote) {
+    std::wstring exe = FindRclone(RcloneDir());
+    if (!exe.empty()) RunHidden(L"\"" + exe + L"\" config delete " + W(remote) + L" --config \"" + RcloneConf() + L"\"", true, L"", nullptr, 20000);
+}
+
 // 열린 파일 하나 (같은 파일을 여러 번 열면 함께 씀)
 struct FileObj {
     std::string path;
@@ -221,19 +312,80 @@ struct WebDrive::Impl {
     // 탐색기에 보일 이름: 지정한 이름, 없으면 연결 이름(웹 폴더는 ~ 뺌)
     // 휴대폰 (~phone:이름): 휴대폰 Mydrive 앱이 NAS 를 거쳐 답함 (server/phonerelay.go)
     bool IsPhone() const { return c.name.rfind("~phone:", 0) == 0; }
-    std::string Bare() const { return IsPhone() ? c.name.substr(7) : lazy ? c.name.substr(1) : c.name; }
-    std::wstring Display() const { return !c.label.empty() ? c.label : W(Bare()) + (IsPhone() ? L" 휴대폰" : L""); }
+    // 구글 드라이브·원드라이브 (~rc:<종류>:<rclone 이름>): rclone mount 를 뒤에서 돌림
+    bool IsRclone() const { return c.name.rfind("~rc:", 0) == 0; }
+    std::string RcType() const { size_t a = c.name.find(':', 4); return a == std::string::npos ? "" : c.name.substr(4, a - 4); }
+    std::string RcRemote() const { size_t a = c.name.find(':', 4); return a == std::string::npos ? "" : c.name.substr(a + 1); }
+    HANDLE rproc = nullptr;
+    int rcPort() const { uint32_t h = 2166136261u; for (char ch : c.name) h = (h ^ (uint8_t)ch) * 16777619u; return 45000 + (int)(h % 4000); }
+    void RcQuit() {   // 고치던 파일을 마저 올리고 끝내라고 (안 되면 강제로)
+        if (!rproc) return;
+        if (WaitForSingleObject(rproc, 0) == WAIT_TIMEOUT) {
+            Http h(L"http://127.0.0.1:" + std::to_wstring(rcPort()), ""); h.plain = true;
+            h.Req(L"POST", "/core/quit", {}, nullptr, 5);
+            if (WaitForSingleObject(rproc, 20000) == WAIT_TIMEOUT) TerminateProcess(rproc, 1);
+        }
+        CloseHandle(rproc); rproc = nullptr;
+    }
+    bool DriveThere() const { return c.mount.size() == 2 && iswalpha(c.mount[0]) && (GetLogicalDrives() & (1u << (towupper(c.mount[0]) - L'A'))); }
+    void RunRclone() {
+        int fail = 0;
+        std::wstring log = RcloneDir() + L"\\mount-" + W(RcRemote()) + L".log";
+        while (!stop) {
+            std::string err;
+            std::wstring exe = RcloneExe(true, &err);
+            if (exe.empty()) { if (fail++ == 0) Ev("웹드라이브 붙이기 실패", c.name, err); WaitForSingleObject(wake, 30000); continue; }
+            if (DriveThere()) { if (fail++ % 20 == 0) Ev("웹드라이브 붙이기 실패", c.name, U(c.mount) + " 문자를 이미 다른 드라이브가 씀"); WaitForSingleObject(wake, 15000); continue; }
+            std::wstring cache = RcloneDir() + L"\\cache";
+            std::wstring cmd = L"\"" + exe + L"\" mount " + W(RcRemote()) + L": " + c.mount +
+                L" --config \"" + RcloneDir() + L"\\rclone.conf\" --vfs-cache-mode full --cache-dir \"" + cache + L"\"" +
+                L" --volname \"" + Display() + L"\" --dir-cache-time 5m --poll-interval 1m --vfs-cache-max-age 24h" +
+                L" --rc --rc-addr 127.0.0.1:" + std::to_wstring(rcPort()) + L" --rc-no-auth --log-file \"" + log + L"\" --log-level NOTICE";
+            if (RunHidden(cmd, false, L"", &rproc) == (DWORD)-1 || !rproc) { if (fail++ == 0) Ev("웹드라이브 붙이기 실패", c.name, "rclone 을 실행하지 못함"); WaitForSingleObject(wake, 15000); continue; }
+            // 드라이브가 보일 때까지 (최대 30초)
+            for (int k = 0; k < 60 && !stop && !DriveThere() && WaitForSingleObject(rproc, 0) == WAIT_TIMEOUT; k++) WaitForSingleObject(wake, 500);
+            if (DriveThere()) {
+                mounted = true; online = true; fail = 0;
+                SetExplorerLabel(Share()); DriveIcon(true);
+                Ev("🔗 웹드라이브 붙임", c.name, U(c.mount));
+                HANDLE hs[2] = {rproc, wake};
+                while (!stop) {
+                    DWORD w = WaitForMultipleObjects(2, hs, FALSE, 5000);
+                    if (w == WAIT_OBJECT_0) break;   // rclone 이 끝남
+                    // 올리는 중인 파일 수 (rclone 의 vfs/stats)
+                    Http h(L"http://127.0.0.1:" + std::to_wstring(rcPort()), ""); h.plain = true;
+                    std::string body = "{}";
+                    Resp r = h.Req(L"POST", "/vfs/stats", {}, &body, 3);
+                    json j = r.ok() ? json::parse(r.body, nullptr, false) : json();
+                    if (j.is_object() && j.contains("diskCache")) uploading = j["diskCache"].value("uploadsInProgress", 0) + j["diskCache"].value("uploadsQueued", 0);
+                }
+            }
+            if (stop) break;
+            mounted = false; online = false; uploading = 0;
+            std::string t = ReadTail(log, 300);
+            Ev("웹드라이브 끊김 — 잠시 뒤 다시 붙임", c.name, t);
+            RcQuit();
+            WaitForSingleObject(wake, 15000);
+        }
+    }
+    std::string Bare() const { return IsPhone() ? c.name.substr(7) : IsRclone() ? RcRemote() : lazy ? c.name.substr(1) : c.name; }
+    std::wstring Display() const {
+        if (!c.label.empty()) return c.label;
+        if (IsRclone()) return RcType() == "drive" ? L"Google Drive" : RcType() == "onedrive" ? L"OneDrive" : W(RcRemote());
+        return W(Bare()) + (IsPhone() ? L" 휴대폰" : L"");
+    }
     // 네트워크 드라이브 주소 \\mydrive\<이름> 의 이름 (':' 등 쓸 수 없는 글자는 바꿈)
-    std::wstring Share() const { std::wstring s = W((IsPhone() ? "phone-" : "") + Bare()); for (auto& ch : s) if (wcschr(L":\\/*?\"<>|", ch)) ch = L'_'; return s; }
+    std::wstring Share() const { std::wstring s = W((IsPhone() ? "phone-" : IsRclone() ? "cloud-" : "") + Bare()); for (auto& ch : s) if (wcschr(L":\\/*?\"<>|", ch)) ch = L'_'; return s; }
     // 드라이브 문자로 붙인 네트워크 드라이브는 탐색기가 이름을 레지스트리에서 읽음 (MountPoints2\##mydrive#이름 → _LabelFromReg)
     // 휴대폰 드라이브는 탐색기에서 휴대폰 그림으로 (이 사용자만: HKCU\Software\Classes\Applications\Explorer.exe\Drives\P\DefaultIcon)
     //   그림은 Mydrive.exe 안의 301번 아이콘. 떼면 지움 (같은 문자를 다른 드라이브가 쓸 때 휴대폰 그림이 남지 않게)
     void DriveIcon(bool on) {
-        if (!IsPhone() || c.mount.size() < 1 || !iswalpha(c.mount[0])) return;
+        int res = IsPhone() ? 301 : IsRclone() ? (RcType() == "drive" ? 302 : 303) : 0;   // 휴대폰 · 구글 드라이브 · 원드라이브 그림
+        if (!res || c.mount.size() < 1 || !iswalpha(c.mount[0])) return;
         std::wstring key = std::wstring(L"Software\\Classes\\Applications\\Explorer.exe\\Drives\\") + (wchar_t)towupper(c.mount[0]);
         if (on) {
             wchar_t exe[MAX_PATH]; GetModuleFileNameW(nullptr, exe, MAX_PATH);
-            std::wstring v = std::wstring(exe) + L",-301";
+            std::wstring v = std::wstring(exe) + L",-" + std::to_wstring(res);
             HKEY k;
             if (RegCreateKeyExW(HKEY_CURRENT_USER, (key + L"\\DefaultIcon").c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &k, nullptr) == ERROR_SUCCESS) {
                 RegSetValueExW(k, nullptr, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
@@ -516,6 +668,7 @@ struct WebDrive::Impl {
         mounted = false;
     }
     void Run() {
+        if (IsRclone()) { RunRclone(); return; }
         int fail = 0;
         uint64_t spaceAt = 0;
         while (!stop) {
@@ -947,6 +1100,7 @@ void WebDrive::Stop() {
     d_->poll.Abort();
     SetEvent(d_->wake);
     if (d_->th.joinable()) d_->th.join();
+    d_->RcQuit();                // 구글 드라이브·원드라이브: rclone 에 끝내라고
     d_->Unmount();               // 열린 파일이 닫히며 남은 것은 올림 (Close → Release)
     d_->DriveIcon(false);
     d_->RetryPending();          // 그래도 못 올린 것 한 번 더

@@ -504,6 +504,7 @@ static LRESULT CALLBACK MainProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     case WM_APP_EVENT: DrainEvents(); return 0;
     case WM_APP_PHONES: { auto* s = (std::string*)lp; OnPhones(*s); delete s; return 0; }
+    case WM_APP_CLOUD: { auto* d = (CloudDone*)lp; OnCloudDone(d); delete d; return 0; }
     case WM_APP_SHOW: Popup_Show(); return 0;
     case WM_APP_QUIT: DestroyWindow(h); return 0;
     case WM_APP_TRAY:

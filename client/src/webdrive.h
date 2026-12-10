@@ -39,6 +39,14 @@ private:
 };
 
 bool WinFspInstalled();                     // WinFsp 드라이버가 깔려 있나
+
+// ---------- 구글 드라이브 · 원드라이브: rclone (https://rclone.org, MIT) 을 뒤에서 돌려 드라이브로 붙임 ----------
+//   연결 이름 "~rc:<종류>:<rclone 이름>" (종류: drive = 구글 드라이브, onedrive = 원드라이브)
+//   rclone.exe 는 처음 쓸 때 공식 사이트에서 받아 %LOCALAPPDATA%\Mydrive\rclone 에 둠. 로그인 정보도 그 폴더의 rclone.conf
+std::wstring RcloneDir();
+std::wstring RcloneExe(bool download, std::string* err);                                  // 없으면 받음 (download)
+bool RcloneCreate(const std::string& remote, const std::string& type, std::string* err);  // 브라우저로 로그인 (끝날 때까지 기다림)
+void RcloneDelete(const std::string& remote);
 std::wstring FreeDriveLetters();            // 쓸 수 있는 드라이브 문자들 (예: L"MNOPQ...")
 
 } // namespace md
