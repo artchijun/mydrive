@@ -65,7 +65,9 @@ bool g_loaded = false, g_loadOk = false;
 std::mutex g_loadMu;
 bool LoadWinFsp() {
     std::lock_guard<std::mutex> g(g_loadMu);
-    if (!g_loaded) { g_loaded = true; g_loadOk = NT_SUCCESS(FspLoad(nullptr)); }
+    // 못 불렀으면 다음에 다시 시도 (앱을 켜 둔 채 WinFsp 를 설치해도 바로 알아챔)
+    static ULONGLONG last = 0;   // 화면을 그릴 때마다 부르므로 5초에 한 번만
+    if (!g_loadOk && (!g_loaded || GetTickCount64() - last > 5000)) { g_loaded = true; last = GetTickCount64(); g_loadOk = NT_SUCCESS(FspLoad(nullptr)); }
     return g_loadOk;
 }
 }   // namespace
@@ -171,8 +173,10 @@ bool RcloneCreate(const std::string& remote, const std::string& type, std::strin
     if (rc != 0) {
         if (err) { std::string t = ReadTail(log, 400); *err = rc == (DWORD)-2 ? "10분 안에 로그인을 마치지 않음" : "로그인하지 못함" + (t.empty() ? "" : ": " + t); }
         RcloneDelete(remote);
+        DeleteFileW(log.c_str());
         return false;
     }
+    DeleteFileW(log.c_str());   // 성공하면 rclone 이 받은 열쇠(token)까지 찍어 두므로 지움
     return true;
 }
 void RcloneDelete(const std::string& remote) {
@@ -345,6 +349,8 @@ struct WebDrive::Impl {
             std::string err;
             std::wstring exe = RcloneExe(true, &err);
             if (exe.empty()) { if (fail++ == 0) Ev("웹드라이브 붙이기 실패", c.name, err); WaitForSingleObject(wake, 30000); continue; }
+            // rclone 도 WinFsp 로 드라이브를 만듦 — 없으면 15초마다 헛도는 대신 설치를 기다림
+            if (!LoadWinFsp()) { if (fail++ == 0) Ev("웹드라이브 붙이기 실패", c.name, "WinFsp 가 설치되어 있지 않음 — 설정 → 웹드라이브 작업에서 [WinFsp 설치]"); WaitForSingleObject(wake, 60000); continue; }
             if (DriveThere()) { if (fail++ % 20 == 0) Ev("웹드라이브 붙이기 실패", c.name, U(c.mount) + " 문자를 이미 다른 드라이브가 씀"); WaitForSingleObject(wake, 15000); continue; }
             std::wstring cache = RcloneDir() + L"\\cache";
             std::wstring cmd = L"\"" + exe + L"\" mount " + W(RcRemote()) + L": " + c.mount +
