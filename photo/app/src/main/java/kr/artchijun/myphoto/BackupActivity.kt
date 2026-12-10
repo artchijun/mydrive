@@ -318,13 +318,13 @@ class BackupActivity : Activity() {
     }
 
     /** 서버 위치 맞추기: 먼저 계획을 보여 주고, [옮기기]를 눌러야 서버에서 옮김 */
-    private fun align() {
+    private fun align(full: Boolean = false) {
         val wait = android.app.ProgressDialog(this).apply { setMessage("서버와 휴대폰의 사진 자리를 견주는 중… (처음에는 서버 목록을 읽느라 몇 분 걸릴 수 있음)"); setCancelable(false); show() }
         val h = android.os.Handler(mainLooper)
         val tick = object : Runnable { override fun run() { if (!wait.isShowing) return; Backup.current?.let { wait.setMessage(it.name) }; h.postDelayed(this, 700) } }
         h.post(tick)
         Thread {
-            val r = try { Result.success(Backup.align(this, dry = true)) } catch (e: Exception) { Result.failure<Backup.Align>(e) }
+            val r = try { Result.success(Backup.align(this, dry = true, full = full)) } catch (e: Exception) { Result.failure<Backup.Align>(e) }
             runOnUiThread {
                 wait.dismiss()
                 if (isFinishing) return@runOnUiThread
@@ -332,25 +332,28 @@ class BackupActivity : Activity() {
                 fun short(p: String) = p.removePrefix("/" + st.root + "/").removePrefix("/" + st.root).ifEmpty { "(맨 위)" }
                 val lines = a.pairs.entries.sortedByDescending { it.value }.joinToString("\n") { val (from, to) = it.key.split('\t'); "· ${short(from)} → ${short(to)}   ${"%,d".format(it.value)}장" }
                 val keptLines = a.kept.entries.sortedByDescending { it.value }.take(8).joinToString("\n") { "· ${short(it.key)}   ${"%,d".format(it.value)}장" }
-                val msg = "백업된 사진 ${"%,d".format(a.checked)}장을 살폈습니다.\n\n" +
+                val msg = "백업된 사진 ${"%,d".format(a.checked)}장을 살폈습니다" + (if (a.skipped > 0) " (전에 제자리로 확인한 ${"%,d".format(a.skipped)}장은 건너뜀)" else "") + ".\n\n" +
                     (if (a.total == 0) "옮길 것이 없습니다." else "서버에서 이렇게 옮깁니다 (지금 서버 폴더 → 휴대폰과 같은 폴더, 다시 올리지 않고 자리만 바꿈):\n$lines") +
                     (if (a.kept.isNotEmpty()) "\n\n휴대폰에 없는 서버 폴더(옛 백업 등)에 있어 그대로 둔 것 ${"%,d".format(a.kept.values.sum())}장:\n$keptLines" else "") +
                     (if (a.dup > 0) "\n\n서버에 같은 사진이 이미 두 군데 있어 그대로 둔 것: ${"%,d".format(a.dup)}장" else "") +
+                    (if (a.phoneDup > 0) "\n\n휴대폰에 같은 사진이 여러 폴더에 있어 그대로 둔 것: ${"%,d".format(a.phoneDup)}장 (서버 사본은 하나라 어느 쪽으로도 옮기지 않음)" else "") +
+                    (if (a.clash > 0) "\n\n옮길 폴더에 이름만 같은 다른 사진이 있어 못 옮기는 것: ${"%,d".format(a.clash)}장" else "") +
                     "\n\n${st.root} 폴더 밖의 서버 사진은 건드리지 않습니다. 서버에서 지우는 일은 하지 않습니다."
                 val b = android.app.AlertDialog.Builder(this).setTitle("서버 위치 맞추기").setMessage(msg)
-                if (a.total > 0) b.setPositiveButton("${"%,d".format(a.total)}장 옮기기") { _, _ -> alignRun() }.setNegativeButton("그만", null) else b.setPositiveButton("확인", null)
+                if (a.total > 0) b.setPositiveButton("${"%,d".format(a.total)}장 옮기기") { _, _ -> alignRun(full) }.setNegativeButton("그만", null) else b.setPositiveButton("확인", null)
+                if (!full && a.skipped > 0) b.setNeutralButton("전체 다시 견주기") { _, _ -> align(full = true) }   // 서버에서 직접 폴더를 바꿨을 때
                 b.show()
             }
         }.start()
     }
-    private fun alignRun() {
+    private fun alignRun(full: Boolean = false) {
         val wait = android.app.ProgressDialog(this).apply { setMessage("서버에서 옮길 사진을 다시 확인하는 중…\n(화면을 켜 두세요)"); setCancelable(false); show() }
         window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val h = android.os.Handler(mainLooper)
         val tick = object : Runnable { override fun run() { if (!wait.isShowing) return; Backup.current?.let { wait.setMessage(it.name + "\n\n화면을 켜 두세요. 멈춰도 옮긴 것은 그대로입니다") }; h.postDelayed(this, 700) } }
         h.post(tick)
         Thread {
-            val r = try { val a = Backup.align(this, dry = false); "서버 위치 맞추기를 마쳤습니다 (${"%,d".format(a.total)}장 옮기기 시도). 폴더마다 옮긴 장수는 아래 최근 기록에 있습니다" } catch (e: Exception) { "하지 못했습니다: ${e.message ?: e.javaClass.simpleName}" }
+            val r = try { val a = Backup.align(this, dry = false, full = full); "서버 위치 맞추기를 마쳤습니다 (${"%,d".format(a.total)}장 옮기기 시도). 폴더마다 옮긴 장수는 아래 최근 기록에 있습니다" } catch (e: Exception) { "하지 못했습니다: ${e.message ?: e.javaClass.simpleName}" }
             runOnUiThread { wait.dismiss(); window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON); if (!isFinishing) { android.widget.Toast.makeText(this, r, android.widget.Toast.LENGTH_LONG).show(); build() } }
         }.start()
     }
