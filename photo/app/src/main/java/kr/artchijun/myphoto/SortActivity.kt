@@ -465,7 +465,17 @@ class SortActivity : Activity() {
             addView(zv, FrameLayout.LayoutParams(-1, -1))
             addView(info, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP))
             addView(bar, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
+            // 위 상태 표시줄·아래 막대(내비게이션)에 글과 단추가 가리지 않게 그만큼 비킴
+            setOnApplyWindowInsetsListener { _, ins ->
+                val t: Int; val bt: Int
+                if (Build.VERSION.SDK_INT >= 30) { val s = ins.getInsets(android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()); t = s.top; bt = s.bottom }
+                else @Suppress("DEPRECATION") { t = ins.systemWindowInsetTop; bt = ins.systemWindowInsetBottom }
+                info.setPadding(ui.dp(14), ui.dp(12) + t, ui.dp(14), ui.dp(12))
+                bar.setPadding(ui.dp(12), ui.dp(8), ui.dp(12), ui.dp(12) + bt)
+                ins
+            }
         })
+        if (Build.VERSION.SDK_INT >= 30) d.window?.setDecorFitsSystemWindows(false)
         d.setOnDismissListener { if (changed) reload() }
         d.show()
         show()
