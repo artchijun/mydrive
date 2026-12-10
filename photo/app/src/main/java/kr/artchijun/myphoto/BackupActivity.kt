@@ -125,7 +125,7 @@ class BackupActivity : Activity() {
             item("한번에 올리기", "${st.parallel}개씩 함께 올림 — 많을수록 빠르지만 와이파이·NAS 가 느리면 1~2개가 나음") { askParallel() },
             toggle("동영상도", "끄면 사진만 올림", st.videos) { b -> st.videos = b; rulesChanged() },
             toggle("연/월 폴더로 나누기", "…/Camera/2026/11 처럼 찍은 달마다 폴더", st.byMonth) { b -> st.byMonth = b; rulesChanged() },
-            item("서버 위치 맞추기", "백업된 사진의 서버 자리를 휴대폰 폴더와 같게 맞춥니다 (휴대폰에서 다른 폴더로 옮긴 사진 등). 먼저 무엇을 옮길지 보여 드리고, 누르셔야 옮깁니다") { align() },
+            item("서버 위치 맞추기", "백업된 사진의 서버 자리를 휴대폰 폴더와 같게 맞춥니다 (휴대폰에서 다른 폴더로 옮긴 사진 등). 먼저 무엇을 옮길지 보여 드리고, 누르셔야 옮깁니다") { startActivity(android.content.Intent(this, AlignActivity::class.java)) },
             item("배터리 최적화 빼기", if (ignoringBattery()) "빠져 있음 — 배경에서도 끊기지 않음" else "권장 — 휴대폰이 배경 백업을 멈추지 않게") { askBattery() },
         ))
 

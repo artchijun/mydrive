@@ -198,7 +198,11 @@ object Backup {
             }
             // 고른 폴더에서 빠졌거나 휴대폰에서 지운 것은 목록에서 뺌 (NAS 의 것은 그대로)
             val all = d.rawQuery("SELECT id FROM media", null).use { c -> List(c.count) { c.moveToNext(); c.getLong(0) } }
-            for (k in all) if (k !in seen) d.delete("media", "id=?", arrayOf(k.toString()))
+            for (k in all) if (k !in seen) {
+                // 휴대폰에 남은 같은 사진(이름·크기)은 다시 견주게 확인 표시를 지움 (중복이 풀렸을 수 있음)
+                d.execSQL("UPDATE media SET ok=NULL WHERE id<>$k AND (name, size) IN (SELECT name, size FROM media WHERE id=$k)")
+                d.delete("media", "id=?", arrayOf(k.toString()))
+            }
             d.setTransactionSuccessful()
         } finally { d.endTransaction() }
         return added
@@ -397,7 +401,8 @@ object Backup {
         waitOther(Library.BACKUP); waitOther(Library.ALL)
         if (Library.backupRoot(ctx).isNotEmpty() && (!Library.hasServer(ctx, Library.BACKUP) || System.currentTimeMillis() - Library.serverAt(ctx, Library.BACKUP) > 10 * 60_000L)) {
             current = Progress(0, 0, "서버의 백업 폴더 목록 읽는 중", 0, 0)
-            try { Library.refreshServer(ctx, Library.BACKUP, halt) { k, nf -> current = Progress(0, 0, "서버의 백업 폴더 목록 읽는 중 ${"%,d".format(k)}장" + (if (nf < 0) " · 폴더 ${-nf}개" else ""), 0, 0) } } catch (e: Exception) { log(ctx, "백업 폴더 목록을 읽지 못함: ${e.message}") }   // 아직 폴더가 없으면 그냥 지나감
+            stage(1)
+            try { Library.refreshServer(ctx, Library.BACKUP, halt) { k, nf -> current = Progress(0, 0, "서버의 백업 폴더 목록 읽는 중 ${"%,d".format(k)}장" + (if (nf < 0) " · 폴더 ${-nf}개" else ""), 0, 0); stage(1, k, 0, if (nf < 0) "폴더 ${-nf}개" else "") } } catch (e: Exception) { log(ctx, "백업 폴더 목록을 읽지 못함: ${e.message}") }   // 아직 폴더가 없으면 그냥 지나감
         }
         if (!backupOnly && (!Library.hasServer(ctx, Library.ALL) || System.currentTimeMillis() - Library.serverAt(ctx, Library.ALL) > 24 * 3600_000L)) {
             log(ctx, "서버 전체 사진 목록 읽는 중 (이미 있는 사진을 다시 올리지 않으려고, 하루에 한 번)")
@@ -416,7 +421,33 @@ object Backup {
     /** phoneDup = 휴대폰에 같은 사진이 여러 폴더에 있어 그대로 둔 것, clash = 옮길 폴더에 이름만 같은 다른 사진이 있어 못 옮기는 것, skipped = 전에 확인해 건너뛴 것 */
     /** moves = 옮길 곳 → 장수, pairs = "지금 서버 폴더\t옮길 곳" → 장수, kept = 휴대폰 폴더와 짝이 아닌 서버 폴더(옛 백업 등)라 그대로 둔 것: 서버 폴더 → 장수 */
     class Align(val moves: Map<String, Int>, val dup: Int, val checked: Int, val pairs: Map<String, Int> = emptyMap(), val kept: Map<String, Int> = emptyMap(),
-                val phoneDup: Int = 0, val clash: Int = 0, val skipped: Int = 0) { val total get() = moves.values.sum() }
+                val phoneDup: Int = 0, val clash: Int = 0, val skipped: Int = 0,
+                val phoneDupList: List<String> = emptyList(), val dupList: List<String> = emptyList(), val clashList: List<String> = emptyList(),
+                val moved: Int = 0, val failed: Int = 0) { val total get() = moves.values.sum() }
+
+    // ---------- 서버 위치 맞추기를 화면과 떨어져 돌리기 (화면을 닫아도 계속) ----------
+    /** 단계: 0 휴대폰 목록 · 1 서버 백업 폴더 읽기 · 2 견주기 · 3 옮기기 · 4 옮겨졌는지 확인 */
+    @Volatile var alignStage = -1; private set
+    @Volatile var alignDone = 0; private set
+    @Volatile var alignTotal = 0; private set
+    @Volatile var alignNote = ""; private set
+    @Volatile var alignRunning = false; private set
+    @Volatile var alignDry = true; private set
+    @Volatile var alignResult: Align? = null; private set
+    @Volatile var alignError: String? = null; private set
+    @Volatile var alignStop = false
+    private fun stage(s: Int, done: Int = 0, total: Int = 0, note: String = "") { alignStage = s; alignDone = done; alignTotal = total; alignNote = note }
+    /** 뒤에서 맞추기 시작 (이미 하고 있으면 아무것도 안 함) */
+    fun startAlign(ctx: Context, dry: Boolean, full: Boolean = false) {
+        synchronized(this) { if (alignRunning) return; alignRunning = true }
+        alignDry = dry; alignResult = null; alignError = null; alignStop = false; stage(0)
+        val app = ctx.applicationContext
+        Thread {
+            try { alignResult = align(app, dry, { alignStop }, full) }
+            catch (e: Exception) { alignError = e.message ?: e.javaClass.simpleName }
+            finally { alignRunning = false; alignStage = -1 }
+        }.start()
+    }
 
     /**
      * 서버 위치 맞추기 — 백업된 휴대폰 사진마다 서버 사본(이름·크기로 찾음)의 자리를 휴대폰 자리와 견주어, 다르면 서버에서 옮김.
@@ -428,7 +459,7 @@ object Backup {
         if (st.root.isEmpty()) throw IllegalStateException("올릴 기기 폴더 이름을 먼저 정해 주세요")
         if (!synchronized(runLock) { if (running) false else { running = true; true } }) throw IllegalStateException("백업하는 중입니다. 끝난 뒤에 해 주세요")
         try {
-            current = Progress(0, 0, "휴대폰 사진 목록 확인 중", 0, 0)
+            current = Progress(0, 0, "휴대폰 사진 목록 확인 중", 0, 0); stage(0)
             scan(ctx)
             return follow(ctx, Photos(ctx), Photos.TEAM, db(ctx), st, halt, all = true, dry = dry, full = full) ?: Align(emptyMap(), 0, 0)
         } finally { running = false; current = null }
@@ -441,6 +472,9 @@ object Backup {
     /** 휴대폰의 다른 폴더에 같은 이름·크기 사진이 또 있나 (휴대폰 안 중복) */
     private fun twin(d: SQLiteDatabase, f: F): Boolean =
         d.rawQuery("SELECT 1 FROM media WHERE name=? AND size=? AND id<>? AND rel<>? LIMIT 1", arrayOf(f.name, f.size.toString(), f.key.toString(), f.rel)).use { it.moveToFirst() }
+    /** 휴대폰 안 같은 사진이 있는 다른 폴더들 */
+    private fun twins(d: SQLiteDatabase, f: F): String =
+        d.rawQuery("SELECT DISTINCT rel FROM media WHERE name=? AND size=? AND id<>?", arrayOf(f.name, f.size.toString(), f.key.toString())).use { c -> val l = ArrayList<String>(); while (c.moveToNext()) l += (c.getString(0) ?: "").trimEnd('/'); if (l.isEmpty()) "" else "\n  같은 사진: " + l.joinToString(", ") }
     private fun okSig(st: Settings, rel: String) = st.root + "|" + st.byMonth + "|" + rel
     private fun follow(ctx: Context, ph: Photos, ns: String, d: SQLiteDatabase, st: Settings, halt: () -> Boolean, all: Boolean = false, dry: Boolean = false, full: Boolean = false): Align? {
         if (all && !dry) lastPlan?.let { (t, j, a) -> if (System.currentTimeMillis() - t < 15 * 60_000L) { lastPlan = null; return moveJobs(ctx, ph, ns, d, st, halt, j, a) } }
@@ -449,13 +483,14 @@ object Backup {
             val out = ArrayList<F>(c.count)
             while (c.moveToNext()) {
                 val f = F(c.getLong(0), c.getInt(1) == 1, c.getString(2) ?: "", c.getString(3) ?: "", c.getLong(4), c.getLong(5), c.getInt(6))
-                if (all && !full && c.getString(7) == okSig(st, f.rel)) { skipped++; continue }   // 전에 제자리로 확인했고 휴대폰 자리도 그대로
+                if (all && !full && c.getString(7)?.substringBeforeLast('#') == okSig(st, f.rel)) { skipped++; continue }   // 전에 제자리로 확인했고 휴대폰 자리도 그대로
                 out += f
             }
             out }
         if (rows.isEmpty()) return Align(emptyMap(), 0, 0, skipped = skipped)
         fun clear(key: Long) { if (!dry) d.execSQL("UPDATE media SET follow=0 WHERE id=$key") }
-        fun okay(f: F) { d.execSQL("UPDATE media SET follow=0, ok=? WHERE id=${f.key}", arrayOf(okSig(st, f.rel))) }
+        /** 확인 표시: code = "" 제자리 · o 백업 폴더 밖 · p 휴대폰 중복 · s 서버에 두 군데 · c 이름 충돌 (그대로 둔 까닭) */
+        fun okay(f: F, code: String = "") { d.execSQL("UPDATE media SET follow=0, ok=? WHERE id=${f.key}", arrayOf(okSig(st, f.rel) + "#" + code)) }
         if (!all && (!st.followMoves || st.root.isEmpty())) { rows.forEach { clear(it.key) }; return null }
         serverLists(ctx, halt, backupOnly = all)
         if (halt()) return null
@@ -483,32 +518,41 @@ object Backup {
         val hits = ArrayList<Hit>()
         for ((k, f) in rows.withIndex()) {
             if (halt()) return null
-            if (all && k % 100 == 0) current = Progress(0, 0, "서버 사진과 견주는 중 ${"%,d".format(k)} / ${"%,d".format(rows.size)}장", 0, 0)
+            if (all && k % 100 == 0) { current = Progress(0, 0, "서버 사진과 견주는 중 ${"%,d".format(k)} / ${"%,d".format(rows.size)}장", 0, 0); stage(2, k, rows.size) }
             val p1 = Library.Phone(f.key, f.video, f.rel, f.name, f.size, f.taken)
             val m = Library.matchOnServer(ctx, p1, Library.BACKUP)
-            if (m == null) { clear(f.key); continue }                      // 서버에 아직 없음 → 올릴 때 새 폴더로 올라감
+            if (m == null) { okay(f, "o"); continue }                           // 백업 폴더 밖(서버의 다른 곳)에만 있음 → 건드리지 않음
             val want = target(st, f.rel, f.taken)
             val cur = Library.folderPath(ctx, m.server.folderId)
             if (cur == want) { okay(f); continue }                         // 이미 제자리 → 적어 두고 다음엔 건너뜀
-            if (!(cur + "/").startsWith(root)) { clear(f.key); continue }   // 기기 폴더 밖
+            if (!(cur + "/").startsWith(root)) { okay(f, "o"); continue }        // 기기 폴더 밖
             val srvId = if (m.server.id > 0) m.server.id else ids(m.server.folderId)[m.server.name.lowercase()]
             if (srvId == null) { clear(f.key); continue }
             hits += Hit(f, srvId, m.server.folderId, cur, want)
         }
         // ② 휴대폰에 같은 사진이 두 폴더 이상에 있으면 (서버 사본은 하나) 옮기지 않음 — 옮길 때마다 서로 끌어당겨 같은 제안이 되풀이됨
         var phoneDup = 0; var clash = 0
+        val phoneDupList = ArrayList<String>(); val dupList = ArrayList<String>(); val clashList = ArrayList<String>()
+        fun label(h: Hit) = "${h.f.name}   ${h.f.rel.trimEnd('/')}"
         val byItem = hits.groupBy { it.srvId }
         for ((id, hs) in byItem) {
             if (halt()) return null
-            if (hs.size > 1 || twin(d, hs[0].f)) { phoneDup += hs.size; hs.forEach { clear(it.f.key) }; continue }
+            if (hs.size > 1 || twin(d, hs[0].f)) { phoneDup += hs.size; hs.forEach { okay(it.f, "p"); if (phoneDupList.size < 300) phoneDupList += label(it) + twins(d, it.f) }; continue }
             val h = hs[0]
             val have = namesAt(h.want)?.get(h.f.name.lowercase())
-            if (have == h.f.size) { dup++; clear(h.f.key); continue }       // 옮길 곳에 같은 사진이 이미 있음 (서버에 두 군데)
-            if (have != null) { clash++; clear(h.f.key); continue }         // 옮길 곳에 이름만 같은 다른 사진 → 옮겨도 서버가 건너뜀
+            if (have == h.f.size) { dup++; if (dupList.size < 300) dupList += label(h) + "\n  서버: " + h.cur.removePrefix(root) + " 와 " + h.want.removePrefix(root); okay(h.f, "s"); continue }   // 옮길 곳에 같은 사진이 이미 있음 (서버에 두 군데)
+            if (have != null) { clash++; if (clashList.size < 300) clashList += label(h) + "\n  서버 " + h.want.removePrefix(root) + " 에 이름만 같은 다른 사진"; okay(h.f, "c"); continue }   // 옮길 곳에 이름만 같은 다른 사진
             jobs.getOrPut(h.want) { ArrayList() } += Job(h.f, h.srvId, h.from)
             pairs["${h.cur}\t${h.want}"] = (pairs["${h.cur}\t${h.want}"] ?: 0) + 1
         }
-        val plan = Align(jobs.mapValues { it.value.size }, dup, rows.size + skipped, pairs, kept, phoneDup, clash, skipped)
+        if (all) {   // 그대로 둔 것은 이번에 건너뛴 것까지 (확인 표시에 적어 둔 까닭으로)
+            fun kept(code: String): List<String> = d.rawQuery("SELECT name, rel FROM media WHERE state=$DONE AND ok LIKE ?", arrayOf("%#$code")).use { c -> val l = ArrayList<String>(); while (c.moveToNext()) l += (c.getString(0) ?: "") + "   " + (c.getString(1) ?: "").trimEnd('/'); l }
+            val p = kept("p"); val sd = kept("s"); val cl = kept("c")
+            if (p.size > phoneDup) { phoneDup = p.size; phoneDupList.clear(); phoneDupList += p.take(300) }
+            if (sd.size > dup) { dup = sd.size; dupList.clear(); dupList += sd.take(300) }
+            if (cl.size > clash) { clash = cl.size; clashList.clear(); clashList += cl.take(300) }
+        }
+        val plan = Align(jobs.mapValues { it.value.size }, dup, rows.size + skipped, pairs, kept, phoneDup, clash, skipped, phoneDupList, dupList, clashList)
         if (dry) { if (all) lastPlan = Triple(System.currentTimeMillis(), jobs, plan); return plan }
         return moveJobs(ctx, ph, ns, d, st, halt, jobs, plan)
     }
@@ -516,15 +560,16 @@ object Backup {
     /** 계획대로 서버에서 옮김 */
     private fun moveJobs(ctx: Context, ph: Photos, ns: String, d: SQLiteDatabase, st: Settings, halt: () -> Boolean, jobs: Map<String, List<Job>>, plan: Align): Align {
         val root = "/" + st.root + "/"
-        var moved = 0
+        var moved = 0; var okAll = 0; var badAll = 0
+        fun res() = Align(plan.moves, plan.dup, plan.checked, plan.pairs, plan.kept, plan.phoneDup, plan.clash, plan.skipped, plan.phoneDupList, plan.dupList, plan.clashList, okAll, badAll)
         for ((path, list) in jobs) {
-            if (halt()) return plan
+            if (halt()) return res()
             current = Progress(0, 0, "서버에서도 옮기는 중: ${path.substringAfterLast('/')}", 0, 0)
             try {
                 val fid = ph.folderByPath(ns, path, true)!!
                 for (part in list.chunked(500)) {
-                    if (halt()) return plan
-                    fun say(extra: String) { current = Progress(0, 0, "서버에서 옮기는 중 ${"%,d".format(moved)} / ${"%,d".format(plan.total)}장\n폴더: ${path.removePrefix(root)}\n$extra", 0, 0) }
+                    if (halt()) return res()
+                    fun say(extra: String) { current = Progress(0, 0, "서버에서 옮기는 중 ${"%,d".format(moved)} / ${"%,d".format(plan.total)}장\n폴더: ${path.removePrefix(root)}\n$extra", 0, 0); stage(3, moved, plan.total, "${path.removePrefix(root)} · $extra") }
                     say("서버에 ${part.size}장 옮기기를 보내는 중")
                     val t = ph.syno.call("$ns.BackgroundTask.File", "move", 1, mapOf("item_id" to part.map { it.srvId }, "folder_id" to emptyList<Long>(), "target_folder_id" to fid, "action" to "skip"))
                     val tid = t.optJSONObject("task_info")?.optLong("id") ?: 0
@@ -538,7 +583,7 @@ object Backup {
                     }
                     moved += part.size
                 }
-                current = Progress(0, 0, "서버에서 옮기는 중 ${"%,d".format(moved)} / ${"%,d".format(plan.total)}장\n폴더: ${path.removePrefix(root)}\n옮겨졌는지 확인하는 중", 0, 0)
+                current = Progress(0, 0, "서버에서 옮기는 중 ${"%,d".format(moved)} / ${"%,d".format(plan.total)}장\n폴더: ${path.removePrefix(root)}\n옮겨졌는지 확인하는 중", 0, 0); stage(4, moved, plan.total, path.removePrefix(root))
                 val now = listNames(ph, ns, fid)
                 var ok = 0
                 val done = ArrayList<Triple<Long, Long, String>>()
@@ -546,21 +591,22 @@ object Backup {
                 try {
                     for (j in list) {
                         if (now[j.f.name.lowercase()] == j.f.size) {
-                            d.update("media", ContentValues().apply { put("srv_folder", fid); put("srv_path", path); put("srv_at", System.currentTimeMillis()); put("follow", 0); put("ok", okSig(st, j.f.rel)) }, "id=?", arrayOf(j.f.key.toString()))
+                            d.update("media", ContentValues().apply { put("srv_folder", fid); put("srv_path", path); put("srv_at", System.currentTimeMillis()); put("follow", 0); put("ok", okSig(st, j.f.rel) + "#") }, "id=?", arrayOf(j.f.key.toString()))
                             done += Triple(j.srvId, j.from, j.f.name); ok++
                         } else d.execSQL("UPDATE media SET follow=" + (if (j.f.tries >= 3) 0 else j.f.tries + 1) + " WHERE id=${j.f.key}")
                     }
                     d.setTransactionSuccessful()
                 } finally { d.endTransaction() }
                 Library.movedAll(ctx, done, fid)
+                okAll += ok; badAll += list.size - ok
                 log(ctx, "서버에서도 옮김: ${path} ← ${ok}장" + (if (ok < list.size) " (못 옮김 ${list.size - ok}장 — 서버에는 원래 자리에 그대로)" else ""))
             } catch (e: Exception) {
                 for (j in list) d.execSQL("UPDATE media SET follow=" + (if (j.f.tries >= 3) 0 else j.f.tries + 1) + " WHERE id=${j.f.key}")
                 log(ctx, "서버에서 옮기지 못함: $path — ${e.message ?: e.javaClass.simpleName} (서버에는 원래 자리에 그대로)")
-                if (e is IOException) return plan
+                if (e is IOException) return res()
             }
         }
-        return plan
+        return res()
     }
 
     private fun listNames(ph: Photos, ns: String, folderId: Long): HashMap<String, Long> {
