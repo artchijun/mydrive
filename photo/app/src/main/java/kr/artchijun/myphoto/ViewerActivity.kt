@@ -299,8 +299,17 @@ class ViewerActivity : Activity() {
         bg.execute {
             val more = try {
                 val d = ph.syno.call("${ViewerActivity.ns}.Browse.Item", "get", 7, mapOf("id" to JSONArray(listOf(it.id)), "additional" to listOf("exif", "address", "description", "tag", "person")))
-                val o = d.optJSONArray("list")?.optJSONObject(0)?.optJSONObject("additional")
+                val item = d.optJSONArray("list")?.optJSONObject(0)
+                val o = item?.optJSONObject("additional")
                 val out = ArrayList<String>()
+                // 자리: 서버 폴더와 휴대폰 폴더 (휴대폰 것이 편집돼 크기가 다르면 알림)
+                val fid = item?.optLong("folder_id")?.takeIf { f -> f > 0 } ?: it.folderId
+                if (fid > 0) out += "서버 폴더: " + Library.folderPath(this, fid)
+                Library.phone(this)
+                val copies = Library.phoneCopies(it)
+                out += if (copies.isEmpty()) "휴대폰: 없음 (지웠거나 휴지통)"
+                    else copies.joinToString("\n") { c -> "휴대폰 폴더: " + c.rel.trimEnd('/') + (if (c.size != it.size) "  (편집됨 · ${Fmt.size(c.size)})" else "") }
+                out += ""
                 o?.optJSONObject("exif")?.let { e -> listOf("camera" to "카메라", "lens" to "렌즈", "aperture" to "조리개", "exposure_time" to "셔터", "iso" to "ISO", "focal_length" to "초점거리")
                     .forEach { (k, n) -> e.optString(k).takeIf { v -> v.isNotEmpty() }?.let { v -> out += "$n: $v" } } }
                 o?.optJSONObject("address")?.let { a -> listOf("country", "state", "city", "district", "route").map { k -> a.optString(k) }.filter { v -> v.isNotEmpty() }.distinct().joinToString(" ").takeIf { v -> v.isNotEmpty() }?.let { v -> out += "장소: $v" } }
