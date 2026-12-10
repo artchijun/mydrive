@@ -145,6 +145,9 @@ object Learn {
             }
             for ((k, set) in byRule) {
                 val r = ruleOf.getValue(k)
+                // 폴더 단추 순서: 이 곳(1.5km 안) 사진이 많이 든 폴더부터 (같으면 처음 순서)
+                val here = at.getOrPut(r.id) { pl.filter { it.folder in r.folders && meters(r.lat, r.lon, it.lat, it.lon) <= RULE_M } }.groupingBy { it.folder }.eachCount()
+                val cands = r.folders.sortedByDescending { here[it] ?: 0 }
                 val dl = set.groupBy { dayOf(it.taken, tz) }.toSortedMap().map { (dk, ss) ->
                     var pick: String? = null; var note: String
                     if (r.folders.size == 1) { pick = r.folders[0]; note = "규칙" }
@@ -160,7 +163,7 @@ object Learn {
                 val all = dl.all { it.pick != null }
                 val why = if (r.folders.size == 1) "곳 규칙: 이 곳(1.5km 안) 사진은 이 폴더로"
                           else "곳 규칙: 이 곳(1.5km 안) 사진은 ${r.folders.size}개 폴더 가운데 하나로 — 날짜마다 고름"
-                out += make(RULE, set, if (r.folders.size == 1) r.folders[0] else null, r.folders, why, all, dl, r.id)
+                out += make(RULE, set, if (r.folders.size == 1) r.folders[0] else null, cands, why, all, dl, r.id)
                 set.forEach { used += it.id }
             }
         }

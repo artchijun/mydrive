@@ -98,9 +98,10 @@ class LearnTest {
         val rule = Learn.Rule(1, lab.first, lab.second, listOf("DCIM/답사/", "DCIM/강의/"))
         val d1 = (0 until 3).map { spot(lab, t0 + it * h) }
         val d2 = (0 until 2).map { spot(lab, t0 + 15 * d + it * h) }
-        val folders = listOf(placed("DCIM/강의/", lab, t0 + 2 * d), placed("DCIM/답사/", lab, t0 - 60 * d), placed("DCIM/강의/", school, t0 + 15 * d))
+        val folders = listOf(placed("DCIM/강의/", lab, t0 + 2 * d), placed("DCIM/답사/", lab, t0 - 60 * d), placed("DCIM/강의/", school, t0 + 15 * d),
+            placed("DCIM/강의/", lab, t0 - 100 * d))
         val p = Learn.plan(d1 + d2, folders, listOf(rule)).single()
-        assertNull(p.folder); assertEquals(listOf("DCIM/답사/", "DCIM/강의/"), p.cands); assertFalse(p.sure)
+        assertNull(p.folder); assertEquals(listOf("DCIM/강의/", "DCIM/답사/"), p.cands)   // 이 곳 사진이 많은 폴더부터 (강의 2장, 답사 1장); assertFalse(p.sure)
         assertEquals(listOf("DCIM/강의/", null), p.days.map { it.pick })     // 첫날은 강의(이틀 뒤 같은 곳 사진), 둘째 날은 근거 없음
         assertEquals(d1.map { it.id }, p.days[0].ids)
     }
