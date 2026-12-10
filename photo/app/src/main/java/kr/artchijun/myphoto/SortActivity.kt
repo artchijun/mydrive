@@ -189,7 +189,7 @@ class SortActivity : Activity() {
             busy != null -> Triple(busy!!, "화면을 열어 두세요. 멈춰도 읽은 데까지는 남습니다.", if (busy!!.startsWith("사진의 찍은 곳")) "멈추기" else "")
             nSug > 0 -> Triple("제안 ${groups.size}묶음 · ${n(nSug)}장", "묶음마다 근거를 보고 [옮기기]나 [아니에요]를 누르세요. 날마다 첫 줄만 보입니다 — +N 은 그날 전체, ✕ 는 그 사진 빼기, 사진을 누르면 크게 보기.", "")
             st.lastRun > 0 -> Triple("제안할 것이 없습니다", st.lastMsg + "  (" + time(st.lastRun) + ")", "다시 살펴보기")
-            else -> Triple("카메라 폴더의 사진 " + (if (camN >= 0) "${n(camN)}장을" else "을") + " 내 폴더로",
+            else -> Triple(srcName() + "의 사진 " + (if (camN >= 0) "${n(camN)}장을" else "을") + " 내 폴더로",
                 "찍은 곳(사진 안의 GPS)으로 나눕니다.\n· 같은 때 같은 곳 사진이 이미 든 폴더가 있으면 그 폴더\n· 내가 정한 곳 규칙(예: 연구소 → 연구소 폴더)\n· 처음 가 본 곳이 이어지면 여행 폴더 하나\n· 위치가 없거나 애매한 사진은 그대로 둠\n살펴보기만 하고, 옮기는 것은 직접 누를 때만.", "살펴보기")
         }
         val kids = arrayListOf<View>(
@@ -267,6 +267,8 @@ class SortActivity : Activity() {
             .setPositiveButton("바꾸기") { _, _ -> val f = Learn.clean(e.text.toString()); if (f.isEmpty()) toast("이름을 적어 주세요") else { Sort.renamePlace(this, p.id, f); reload() } }
             .setNegativeButton("그만", null).show()
     }
+    /** 정리할 폴더 이름 (기본이면 '카메라 폴더') */
+    private fun srcName() = st.sources.let { if (it == setOf(Learn.WATCH)) "카메라 폴더(DCIM/Camera)" else it.joinToString(" · ") { s -> s.trimEnd('/') } }
     private fun where(e: Sort.Entry) = e.dst.trimEnd('/').ifEmpty { "(아직 안 고름)" }
     private fun server(e: Sort.Entry) = srv[e.id]?.let { (p, ok) -> "서버   " + p.trimEnd('/').ifEmpty { "?" } + if (ok) " (백업됨)" else " (백업 안 됨)" } ?: "서버   (백업 안 됨)"
 
@@ -290,9 +292,9 @@ class SortActivity : Activity() {
             val none = ds.count { it.second.first().dst.isEmpty() }
             "날마다 고른 폴더로 — 고른 날 ${n(ds.size - none)}일" + if (none > 0) " · 안 고른 날 ${n(none)}일 (그대로 둠)" else ""
         } else Learn.leaf(g.dst) + " 폴더로"
-        kids += ui.label("카메라 폴더 → $to", 13f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0) }
+        kids += ui.label(g.entries.map { it.src }.toSet().singleOrNull().let { if (it == null || it == Learn.WATCH) "카메라 폴더" else it.trimEnd('/') } + " → $to", 13f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0) }
         if (folded) {
-            kids += preview(g.entries.take(4).map { it.id }).apply { setOnClickListener { fold[g.key] = false; build() } }
+            kids += strip(g.entries) { idx -> viewer(g, g.entries, idx) }.apply { setPadding(0, ui.dp(6), 0, 0) }
         } else {
             kids += ui.label("근거: " + (if (choose) "곳 규칙: 이 곳(1.5km 안) 사진은 ${g.cands.size}개 폴더 가운데 하나로 — 날짜마다 고름" else g.why), 13f, if (g.sure) ui.accent else ui.text)
                 .apply { setPadding(0, ui.dp(6), 0, 0) }
@@ -354,31 +356,7 @@ class SortActivity : Activity() {
         head.addView(small("빼기") { Sort.dismiss(this, l.map { it.id }); toast("$label ${n(l.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() }
             .apply { layoutParams = LinearLayout.LayoutParams(ui.dp(60), -2) })
         col.addView(head)
-        val gap = ui.dp(5)
-        val size = (resources.displayMetrics.widthPixels - ui.dp(64 + 24) - gap * 3) / 4
-        val show = if (open || l.size <= 4) l else l.take(4)
-        for (rowE in show.chunked(4)) {
-            val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            rowE.forEachIndexed { i, e ->
-                val idx = l.indexOf(e)
-                val more = !open && l.size > 4 && i == 3
-                val cell = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap } }
-                cell.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true; contentDescription = e.name; thumb(this, e.uri)
-                    setOnClickListener { if (more) { opened += key; build() } else viewer(g, l, idx) } }, FrameLayout.LayoutParams(-1, -1))
-                if (more) cell.addView(TextView(this).apply {
-                    text = "+${n(l.size - 3)}"; textSize = 18f; setTextColor(android.graphics.Color.WHITE); gravity = android.view.Gravity.CENTER
-                    background = ui.round(0x99000000.toInt(), 6); setOnClickListener { opened += key; build() }
-                }, FrameLayout.LayoutParams(-1, -1))
-                else cell.addView(TextView(this).apply {
-                    text = "✕"; textSize = 12f; setTextColor(android.graphics.Color.WHITE); gravity = android.view.Gravity.CENTER
-                    background = ui.round(0xAA000000.toInt(), 12); contentDescription = "이 사진 빼기"
-                    setOnClickListener { Sort.dismiss(this@SortActivity, listOf(e.id)); toast("${e.name} 뺌 (카메라 폴더에 그대로)"); reload() }
-                }, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), android.view.Gravity.TOP or android.view.Gravity.END).apply { topMargin = ui.dp(3); rightMargin = ui.dp(3) })
-                r.addView(cell)
-            }
-            col.addView(r, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) })
-        }
-        if (open && l.size > 4) col.addView(ui.label("접기 ▲", 12.5f, ui.accent).apply { setPadding(0, ui.dp(6), 0, 0); setOnClickListener { opened.remove(key); build() } })
+        col.addView(strip(l) { idx -> viewer(g, l, idx) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) })
         if (g.kind == Learn.RULE) col.addView(chipRows(g, cur, l.map { it.id }).apply { setPadding(0, ui.dp(4), 0, 0) })
         // 상자: 왼쪽 띠 + 내용
         return LinearLayout(this).apply {
@@ -387,6 +365,25 @@ class SortActivity : Activity() {
             addView(col, LinearLayout.LayoutParams(0, -2, 1f))
             layoutParams = ui.lp(top = 10)
         }
+    }
+
+    /** 사진 한 줄: 옆으로 밀어 모두 봄 (다섯째가 조금 보여 더 있음을 알림). ✕ = 그 사진 빼기, 누르면 크게 보기 */
+    private fun strip(l: List<Sort.Entry>, onTap: (Int) -> Unit): View {
+        val gap = ui.dp(5)
+        val size = ((resources.displayMetrics.widthPixels - ui.dp(64 + 24)) / 4.35).toInt()
+        val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        l.forEachIndexed { i, e ->
+            val cell = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap } }
+            cell.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true; contentDescription = e.name; thumb(this, e.uri)
+                setOnClickListener { onTap(i) } }, FrameLayout.LayoutParams(-1, -1))
+            cell.addView(TextView(this).apply {
+                text = "✕"; textSize = 12f; setTextColor(android.graphics.Color.WHITE); gravity = android.view.Gravity.CENTER
+                background = ui.round(0xAA000000.toInt(), 12); contentDescription = "이 사진 빼기"
+                setOnClickListener { Sort.dismiss(this@SortActivity, listOf(e.id)); toast("${e.name} 뺌 (그대로 둠)"); reload() }
+            }, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), android.view.Gravity.TOP or android.view.Gravity.END).apply { topMargin = ui.dp(3); rightMargin = ui.dp(3) })
+            r.addView(cell)
+        }
+        return android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(r) }
     }
 
     /** 폴더 단추들 + [＋]: 누르면 그 사진들(ids)을 그 폴더로 고름, 다시 누르면 풂. 4개가 넘으면 한 줄로 두고 옆으로 밀어 봄 */
@@ -436,7 +433,7 @@ class SortActivity : Activity() {
         fun show() {
             val e = list[i]
             zv.setImageDrawable(null); zv.tag = e.uri
-            info.text = "${e.name}   (${i + 1}/${list.size})\n휴대폰 ${Learn.WATCH.trimEnd('/')} → ${where(e)}\n${server(e)}"
+            info.text = "${e.name}   (${i + 1}/${list.size})\n휴대폰 ${e.src.trimEnd('/')} → ${where(e)}\n${server(e)}"
             thumbs.execute {
                 val b = try { contentResolver.loadThumbnail(e.uri, Size(2048, 2048), null) } catch (x: Exception) { null }
                 if (b != null) runOnUiThread { if (zv.tag == e.uri) zv.setImageBitmap(b) }
@@ -537,6 +534,24 @@ class SortActivity : Activity() {
             Backup.Settings(this).let { bk -> item("서버에서도 따라 옮기기: " + if (bk.followMoves) "켜짐 (기본)" else "꺼짐",
                 "휴대폰에서 사진을 다른 폴더로 옮기면, 이미 백업된 서버의 사진도 같은 폴더로 옮깁니다 (다시 올리지 않음). 다음 백업 때 맞춥니다 — 누르면 바꿈") { bk.followMoves = !bk.followMoves; build() } },
         ))
+
+        body.addView(head("정리할 폴더 — 여기 바로 있는 사진만 옮깁니다"))
+        val srcs = st.sources
+        body.addView(card(*(srcs.sorted().map { f ->
+            item("✓  " + f.trimEnd('/') + if (f == Learn.WATCH) "  (기본)" else "", if (srcs.size > 1) "누르면 정리할 폴더에서 뺌" else "하나는 남겨야 합니다", ui.text) {
+                if (srcs.size > 1) { st.sources = srcs - f; build() } else toast("정리할 폴더는 하나는 있어야 합니다")
+            }
+        } + item("＋ 폴더 더하기", "예: Pictures/Screenshots, Download — 다른 폴더의 사진도 찍은 곳으로 나눌 때", ui.accent) {
+            bg.execute {
+                val all = try { Sort.allFolders(this) } catch (e: Exception) { emptyList() }.filter { it.first !in srcs }
+                runOnUiThread {
+                    if (all.isEmpty()) { toast("더할 폴더가 없습니다"); return@runOnUiThread }
+                    AlertDialog.Builder(this).setTitle("정리할 폴더 더하기")
+                        .setItems(all.map { "${it.first.trimEnd('/')}   (${n(it.second)}장)" }.toTypedArray()) { _, k -> st.sources = srcs + all[k].first; build() }
+                        .setNegativeButton("그만", null).show()
+                }
+            }
+        }).toTypedArray()))
 
         body.addView(head("견줄 폴더 — 전부 견줍니다. 빼고 싶은 폴더만 누르세요"))
         if (!canRead()) body.addView(card(item("사진 읽기 권한이 필요합니다", "누르면 권한을 묻습니다", ui.red) { askRead() }))

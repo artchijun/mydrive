@@ -53,13 +53,17 @@ object Sort {
             get() {
                 val phone = phoneFolders(ctx).map { it.first }
                 val off = if (pf.str("sort_off", "\u0000") == "\u0000") phone.filter { appFolder.containsMatchIn(Learn.leaf(it).lowercase()) }.toSet() else set("sort_off")
-                return (phone + set("sort_folders")).toSet() - off
+                return (phone + set("sort_folders")).toSet() - off - sources
             }
             set(v) {
                 val phone = phoneFolders(ctx).map { it.first }.toSet()
                 pf.putStr("sort_off", ((phone + set("sort_folders")) - v).sorted().joinToString("\n"))   // 뺀 폴더
                 pf.putStr("sort_folders", (v - phone).sorted().joinToString("\n"))                         // 아직 사진이 없는, 내가 만든 폴더
             }
+        /** 정리할 폴더: 여기 바로 있는 사진만 옮김 (기본: DCIM/Camera 하나). 이 폴더들은 옮길 곳(견줄 폴더)이 되지 않음 */
+        var sources: Set<String>
+            get() = pf.str("sort_src", Learn.WATCH).split('\n').filter { it.isNotEmpty() }.toSet().ifEmpty { setOf(Learn.WATCH) }
+            set(v) = pf.putStr("sort_src", v.sorted().joinToString("\n"))
         /** 확실한 것(같은 때 같은 곳 사진이 그 폴더에 있음)은 새로 찍으면 묻지 않고 옮길지 (기본: 제안만) */
         var auto: Boolean get() = pf.bool("sort_auto", false); set(v) = pf.putBool("sort_auto", v)
         var lastMsg: String get() = pf.str("sort_msg", ""); set(v) = pf.putStr("sort_msg", v)
@@ -152,9 +156,17 @@ object Sort {
         return m.entries.sortedWith(compareBy({ !it.key.startsWith("DCIM/") }, { it.key.lowercase() })).map { it.key to it.value }.also { pfCache = System.currentTimeMillis() to it }
     }
 
-    /** 카메라 폴더에 있는 사진 수 */
-    fun cameraCount(ctx: Context): Int = ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID),
-        "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(Learn.WATCH), null)?.use { it.count } ?: 0
+    /** 정리할 폴더들에 있는 사진 수 */
+    fun cameraCount(ctx: Context): Int = Settings(ctx).sources.sumOf { src -> ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(src), null)?.use { it.count } ?: 0 }
+
+    /** 사진이 있는 모든 폴더 → 장수 (정리할 폴더 고르기용) */
+    fun allFolders(ctx: Context): List<Pair<String, Int>> {
+        val m = HashMap<String, Int>()
+        ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { c ->
+            while (c.moveToNext()) { val r = c.getString(0) ?: continue; m[r] = (m[r] ?: 0) + 1 } }
+        return m.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value }
+    }
 
     // ---------- 찍은 곳·때 읽기 ----------
     private class Row(val id: Long, val name: String, val rel: String, val mt: Long, var taken: Long, val added: Long) { var lat = Double.NaN; var lon = Double.NaN }
@@ -307,7 +319,7 @@ object Sort {
     private fun keepBackedUp(ctx: Context, to: String) {
         pfCache = null
         val bk = Backup.Settings(ctx); val b = bk.buckets
-        if (Learn.covered(b, Learn.WATCH) && !Learn.covered(b, to)) bk.buckets = b + to
+        if (Settings(ctx).sources.any { Learn.covered(b, it) } && !Learn.covered(b, to)) bk.buckets = b + to
     }
 
     class Result(val moved: Int, val suggested: Int, val groups: Int, val noGps: Int, val left: Int, val msg: String)
@@ -322,7 +334,7 @@ object Sort {
         val st = Settings(ctx)
         synchronized(this) { if (running) return Result(0, 0, 0, 0, 0, "이미 살펴보는 중"); running = true }
         try {
-            val folders = st.folders
+            val folders = st.folders; val sources = st.sources
             val since = if (onlyNew) st.since / 1000 else 0
             val cam = ArrayList<Row>(); val placed = ArrayList<Row>()
             ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
@@ -333,7 +345,7 @@ object Sort {
                     val rel = c.getString(2) ?: continue
                     val added = c.getLong(5)
                     val r = Row(c.getLong(0), c.getString(1) ?: "", rel, c.getLong(3), if (c.isNull(4) || c.getLong(4) <= 0) c.getLong(3) * 1000 else c.getLong(4), added)
-                    if (rel == Learn.WATCH) { if (added >= since) cam += r } else if (rel in folders) placed += r
+                    if (rel in sources) { if (added >= since) cam += r } else if (rel in folders) placed += r
                 }
             }
             locate(ctx, cam + placed, stop, onProgress)
@@ -387,7 +399,7 @@ object Sort {
                     for (id in p.ids) {
                         val r = byId[id] ?: continue
                         d.insertWithOnConflict("s", null, ContentValues().apply {
-                            put("id", id); put("name", r.name); put("src", Learn.WATCH); put("dst", if (p.kind == Learn.RULE) pickOf[id] ?: "" else dst); put("why", p.why); put("at", System.currentTimeMillis())
+                            put("id", id); put("name", r.name); put("src", r.rel); put("dst", if (p.kind == Learn.RULE) pickOf[id] ?: "" else dst); put("why", p.why); put("at", System.currentTimeMillis())
                             put("state", SUGGEST); put("err", ""); put("grp", grp); put("title", title); put("neu", if (p.kind == Learn.TRIP) 1 else 0); put("sure", if (p.sure) 1 else 0)
                             put("t0", p.from); put("t1", p.to); put("kind", p.kind); put("cands", p.cands.joinToString("\n")); put("tag", tags[id] ?: ""); put("rule", p.ruleId)
                         }, SQLiteDatabase.CONFLICT_REPLACE)
