@@ -163,20 +163,22 @@ object Library {
     }
 
     // 서버 찾기표 (범위마다, 처음 쓸 때 DB 에서 만듦)
-    private class Index(val byNameSize: HashMap<String, Long>, val bySize: HashMap<Long, LongArray>, val time: HashMap<Long, Long>)
+    /** byName: 이름 → 서버 번호들 (휴대폰에서 편집해 크기가 바뀐 사진을 원본과 짝지으려고) */
+    private class Index(val byNameSize: HashMap<String, Long>, val bySize: HashMap<Long, LongArray>, val time: HashMap<Long, Long>, val byName: HashMap<String, LongArray> = HashMap())
     private val index = HashMap<Int, Index>()
     private fun idx(ctx: Context, scope: Int): Index = synchronized(this) {
         index[scope]?.let { return@synchronized it }
-        val ns = HashMap<String, Long>(); val bs = HashMap<Long, ArrayList<Long>>(); val tm = HashMap<Long, Long>()
+        val ns = HashMap<String, Long>(); val bs = HashMap<Long, ArrayList<Long>>(); val tm = HashMap<Long, Long>(); val bnm = HashMap<String, ArrayList<Long>>()
         db(ctx).rawQuery("SELECT id, name, size, time FROM ${table(scope)}", null).use { c ->
             while (c.moveToNext()) {
                 val id = c.getLong(0); val size = c.getLong(2)
                 ns.putIfAbsent(c.getString(1).lowercase() + "|" + size, id)
+                bnm.getOrPut(c.getString(1).lowercase()) { ArrayList(1) } += id
                 bs.getOrPut(size) { ArrayList(1) } += id
                 tm[id] = c.getLong(3)
             }
         }
-        Index(ns, HashMap(bs.mapValues { it.value.toLongArray() }), tm).also { index[scope] = it }
+        Index(ns, HashMap(bs.mapValues { it.value.toLongArray() }), tm, HashMap(bnm.mapValues { it.value.toLongArray() })).also { index[scope] = it }
     }
 
     /** 백업으로 방금 올린 것을 목록에도 적어 둠 (다음 대조에서 바로 '이미 있음'으로 — 목록을 다시 읽기 전에도) */
@@ -190,6 +192,7 @@ object Library {
         synchronized(this) {
             index[scope]?.let { ix ->
                 ix.byNameSize.putIfAbsent(p.name.lowercase() + "|" + p.size, id)
+                ix.byName[p.name.lowercase()] = (ix.byName[p.name.lowercase()] ?: LongArray(0)) + id
                 ix.bySize[p.size] = (ix.bySize[p.size] ?: LongArray(0)) + id
                 ix.time[id] = p.srvTime
             }
@@ -279,17 +282,19 @@ object Library {
         if (!hasServer(ctx, scope)) return null
         val ix = idx(ctx, scope)
         ix.byNameSize[p.name.lowercase() + "|" + p.size]?.let { id -> serverItem(ctx, id, scope)?.let { return Match(it, "이름·크기") } }
-        val cands = ix.bySize[p.size] ?: return null
-        if (p.size < 50_000) return null   // 아주 작은 파일은 크기만으로는 믿지 않음
         val t = p.srvTime
-        val best = cands.firstOrNull { sameMoment(ix.time[it] ?: 0, t) } ?: return null
-        return serverItem(ctx, best, scope)?.let { Match(it, "크기·찍은 때") }
+        val cands = ix.bySize[p.size]
+        if (cands != null && p.size >= 50_000) cands.firstOrNull { sameMoment(ix.time[it] ?: 0, t) }?.let { best -> serverItem(ctx, best, scope)?.let { return Match(it, "크기·찍은 때") } }   // 아주 작은 파일은 크기만으로는 믿지 않음
+        // 원본 우선: 이름과 찍은 때가 같으면 크기가 달라도(휴대폰에서 편집·회전 등) 서버 원본과 같은 사진으로 봄 — 편집본은 따로 올리지 않음
+        ix.byName[p.name.lowercase()]?.firstOrNull { sameMoment(ix.time[it] ?: 0, t) }?.let { id -> serverItem(ctx, id, scope)?.let { return Match(it, "이름·찍은 때 (편집 전 원본)") } }
+        return null
     }
 
     // ---------- 휴대폰 목록 ----------
     @Volatile private var phone: List<Phone>? = null
     private var phByNameSize = HashMap<String, Phone>()
     private var phBySize = HashMap<Long, ArrayList<Phone>>()
+    private var phByName = HashMap<String, ArrayList<Phone>>()
     private var phoneAt = 0L
 
     /** 휴대폰의 모든 사진·동영상 (30초 동안은 다시 읽지 않음). 권한이 없으면 빈 목록 */
@@ -311,9 +316,9 @@ object Library {
                 }
         } catch (e: SecurityException) { }
         out.sortByDescending { it.taken }
-        val bn = HashMap<String, Phone>(); val bs = HashMap<Long, ArrayList<Phone>>()
-        for (p in out) { bn.putIfAbsent(p.name.lowercase() + "|" + p.size, p); bs.getOrPut(p.size) { ArrayList(1) } += p }
-        synchronized(this) { phone = out; phByNameSize = bn; phBySize = bs; phoneAt = now }
+        val bn = HashMap<String, Phone>(); val bs = HashMap<Long, ArrayList<Phone>>(); val bnm = HashMap<String, ArrayList<Phone>>()
+        for (p in out) { bn.putIfAbsent(p.name.lowercase() + "|" + p.size, p); bs.getOrPut(p.size) { ArrayList(1) } += p; bnm.getOrPut(p.name.lowercase()) { ArrayList(1) } += p }
+        synchronized(this) { phone = out; phByNameSize = bn; phBySize = bs; phByName = bnm; phoneAt = now }
         return out
     }
 
@@ -321,6 +326,7 @@ object Library {
     fun phoneHas(it: Item): Boolean {
         if (phone == null) return false
         if (phByNameSize.containsKey(it.name.lowercase() + "|" + it.size)) return true
+        if (phByName[it.name.lowercase()]?.any { p -> sameMoment(p.srvTime, it.time) } == true) return true   // 원본 우선: 휴대폰에서 편집돼 크기만 다른 같은 사진
         if (it.size < 50_000) return false
         return phBySize[it.size]?.any { p -> sameMoment(p.srvTime, it.time) } == true
     }
@@ -328,8 +334,8 @@ object Library {
 
     /** 서버의 이 사진과 같은 휴대폰 파일들 (이름·크기가 같거나, 크기가 같고 찍은 때가 같은 것) — 지울 때 함께 지우기용 */
     fun phoneCopies(it: Item): List<Phone> {
-        val l = synchronized(this) { phBySize[it.size] } ?: return emptyList()
-        return l.filter { p -> p.name.equals(it.name, ignoreCase = true) || (it.size >= 50_000 && sameMoment(p.srvTime, it.time)) }
+        val l = synchronized(this) { (phBySize[it.size].orEmpty() + phByName[it.name.lowercase()].orEmpty()).distinctBy { p -> p.key } }
+        return l.filter { p -> (p.name.equals(it.name, ignoreCase = true) && (p.size == it.size || sameMoment(p.srvTime, it.time))) || (p.size == it.size && it.size >= 50_000 && sameMoment(p.srvTime, it.time)) }
     }
 
     /** 백업 기록에 '올림·이미 있음' 으로 적힌 휴대폰 파일 번호 */
