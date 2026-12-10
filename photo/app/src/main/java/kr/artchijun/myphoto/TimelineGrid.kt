@@ -173,12 +173,12 @@ class TimelineGrid(
     private var notifyPosted = false
     @Volatile private var visFrom = 0
     @Volatile private var visTo = Int.MAX_VALUE
-    private fun want(p: Int) {
+    private fun want(p: Int, force: Boolean = false) {
         if (p in pagesDone || !pagesBusy.add(p)) return
         val my = seq
         net.execute {
-            // 막대를 끌며 지나친 곳은 받지 않음 (지금 보이는 곳부터 빨리)
-            if (p * PAGE + PAGE < visFrom - 1000 || p * PAGE > visTo + 1000) { a.runOnUiThread { pagesBusy.remove(p) }; return@execute }
+            // 막대를 끌며 지나친 곳은 받지 않음 (지금 보이는 곳부터 빨리) — 묶음 고르기로 부른 것은 받음
+            if (!force && (p * PAGE + PAGE < visFrom - 1000 || p * PAGE > visTo + 1000)) { a.runOnUiThread { pagesBusy.remove(p) }; return@execute }
             val got = try { Photos(a).list(ns, p * PAGE, PAGE) } catch (e: Exception) { null }
             a.runOnUiThread {
                 if (my != seq) return@runOnUiThread
@@ -187,6 +187,7 @@ class TimelineGrid(
                 pagesDone += p
                 got.forEachIndexed { i, it -> loaded[p * PAGE + i] = it }
                 checkDrift(p, got)
+                resolvePending()
                 if (!notifyPosted) { notifyPosted = true; list.postDelayed({ notifyPosted = false; adapter.notifyDataSetChanged() }, 60) }
             }
         }
@@ -241,9 +242,48 @@ class TimelineGrid(
     }
 
     // ---------- 고르기 ----------
-    override fun clearSelection() { selected.clear(); adapter.notifyDataSetChanged(); onSelect(0) }
+    override fun clearSelection() { selected.clear(); pendingSel.clear(); adapter.notifyDataSetChanged(); onSelect(0) }
     override fun selectAll() { loaded.values.forEach { selected += it.id }; phoneOnly.forEach { selected += it.id }; adapter.notifyDataSetChanged(); onSelect(selected.size) }
     override fun selectedItems(): List<Item> = (loaded.values + phoneOnly).filter { it.id in selected }
+    // ---------- 묶음(날짜·달·해) 통째로 고르기 ----------
+    /** 아직 받지 않아 나중에 고를 칸들 (화면 순서 v) */
+    private val pendingSel = ArrayList<IntRange>()
+    /** 받아 둔 칸만 봄 (받기를 시작하지 않음) */
+    private fun peek(v: Int): Item? {
+        val d = dayOf(v) ?: return null
+        val o = v - d.vStart
+        return if (o >= d.srvCount) d.locals.getOrNull(o - d.srvCount) else loaded[d.srvStart + o]
+    }
+    /** 0 하나도 안 고름 · 1 일부 · 2 모두 */
+    private fun groupState(range: IntRange): Int {
+        var on = 0
+        for (v in range) { val it = peek(v); if (it != null && it.id in selected) on++ }
+        if (pendingSel.any { it.first <= range.first && it.last >= range.last }) return 2
+        return if (on == 0) 0 else if (on >= range.count()) 2 else 1
+    }
+    private fun selectRange(range: IntRange, on: Boolean) {
+        var missing = false
+        for (v in range) {
+            val it = peek(v)
+            if (it == null) { missing = true; dayOf(v)?.let { d -> val o = v - d.vStart; if (o < d.srvCount) want((d.srvStart + o) / PAGE, force = true) }; continue }
+            if (on) selected += it.id else selected -= it.id
+        }
+        if (on && missing) pendingSel += range
+        if (!on) pendingSel.removeAll { it.first >= range.first && it.last <= range.last }
+        adapter.notifyDataSetChanged(); onSelect(selected.size)
+    }
+    /** 쪽을 받은 뒤: 기다리던 묶음 고르기를 마저 */
+    private fun resolvePending() {
+        if (pendingSel.isEmpty()) return
+        val it = pendingSel.iterator()
+        while (it.hasNext()) {
+            val r = it.next(); var missing = false
+            for (v in r) { val x = peek(v); if (x == null) missing = true else selected += x.id }
+            if (!missing) it.remove()
+        }
+        onSelect(selected.size)
+    }
+
     private fun toggle(it: Item) { if (!selected.remove(it.id)) selected += it.id; adapter.notifyDataSetChanged(); onSelect(selected.size) }
     override fun removeItems(ids: Set<Long>) { selected.removeAll(ids); phoneOnly = phoneOnly.filter { it.id !in ids }; onSelect(selected.size); reload() }
     override fun update(it: Item) { val k = loaded.entries.firstOrNull { e -> e.value.id == it.id }?.key ?: return; loaded[k] = it; adapter.notifyDataSetChanged() }
@@ -287,9 +327,23 @@ class TimelineGrid(
             val r = rows[p]
             if (r.title != null) {
                 val v = (cv as? LinearLayout) ?: ui.row(ui.label("", if (unit == "year") 17f else 15f, ui.text, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) },
-                    ui.label("", 12.5f, ui.sub)).apply { setPadding(ui.dp(14), ui.dp(16), ui.dp(14), ui.dp(8)) }
+                    ui.label("", 12.5f, ui.sub),
+                    ImageView(a).apply { layoutParams = LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)).apply { leftMargin = ui.dp(10) }; val q = ui.dp(3); setPadding(q, q, q, q) })
+                    .apply { setPadding(ui.dp(14), ui.dp(16), ui.dp(14), ui.dp(8)) }
                 (v.getChildAt(0) as TextView).apply { text = r.title; textSize = if (unit == "year") 17f else 15f }
                 (v.getChildAt(1) as TextView).text = "%,d장".format(r.count)
+                // 날짜(달·해) 머리줄: 고르는 중이면 오른쪽 동그라미로 그 묶음 모두 고르기/풀기, 아니면 길게 눌러 그 묶음을 골라 시작
+                val range = r.vFrom until r.vFrom + r.count
+                val st = groupState(range)
+                (v.getChildAt(2) as ImageView).apply {
+                    visibility = if (selecting) View.VISIBLE else View.GONE
+                    setImageDrawable(if (st == 2) Glyph("check", ui.onAccent) else null)
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL
+                        when (st) { 2 -> setColor(ui.accent); 1 -> { setColor((ui.accent and 0x00FFFFFF) or 0x66000000); setStroke(ui.dp(2), ui.accent) }; else -> { setColor(0); setStroke(ui.dp(2), ui.sub) } } }
+                    contentDescription = if (st == 2) "이 묶음 모두 풀기" else "이 묶음 모두 고르기"
+                }
+                v.setOnClickListener { if (selecting) selectRange(range, groupState(range) != 2) }
+                v.setOnLongClickListener { selectRange(range, true); true }
                 return v
             }
             val c = cols
