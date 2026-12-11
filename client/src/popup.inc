@@ -877,7 +877,7 @@ static float HeldHeight(const Overall& o) {
     for (int k = 0; k < (int)o.heldDirs.size(); k++) h += HeldRowH(o, k);
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     if (o.held > shown) h += 18;
-    return h + (o.heldMoved > 0 ? 22.f : 0.f);
+    return h;
 }
 static void DrawHeld(Rect r, const Overall& o) {
     g_cv.Fill(r, Hex(0x22F5B544), 12); g_cv.Stroke(r, Hex(0x70F5B544), 12);
@@ -933,7 +933,7 @@ static void DrawHeld(Rect r, const Overall& o) {
             bl = rRes.l;
         }
         std::wstring ex = Fmt(L"%d개 · ", d.n) + (d.lostOnPC ? L"PC에서 사라짐" : L"NAS에서 사라짐");
-        if (d.files > 0) ex += L" · " + SizeText(d.bytes);
+        if (d.files > 0 && d.bytes > 0) ex += L" · " + SizeText(d.bytes);
         for (size_t q = 0; q < d.samples.size(); q++) ex += (q == 0 ? L" · 예: " : L", ") + W(d.samples[q]);
         if (d.files > (int)d.samples.size() && !d.samples.empty()) ex += L" …";
         Rect er{row.l + 6, by, bl - 6, by + 22};
@@ -972,11 +972,7 @@ static void DrawHeld(Rect r, const Overall& o) {
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     g_heldShownN = shown;
     if (o.held > shown) { g_cv.Text(Fmt(L"외 %lld개는 이것을 처리한 뒤 다시 보여 드립니다", o.held - shown), {in.l + 24, ry, in.r, ry + 16}, col::Muted(), {10.5f}); ry += 18; }
-    if (o.heldMoved > 0) {   // 다른 동기화 작업으로 옮겨진 것으로 보임 (알림만)
-        Rect mr{in.l + 6, ry, in.r, ry + 22};
-        g_cv.Icon(0xE8DE, {mr.l + 2, mr.t + 2, mr.l + 18, mr.b - 2}, col::Green(), 12);
-        g_cv.Text(Fmt(L"그중 %d개는 '", o.heldMoved) + o.heldMovedTo + L"' 작업으로 옮겨진 것으로 보입니다", {mr.l + 24, mr.t, mr.r, mr.b}, Hex(0xFF9FE3B0), {11.5f});
-    }
+    // ('그중 N개는 … 옮겨진 것으로 보입니다' 줄은 묶음마다 '옮김 N개 → …' 와 겹쳐서 뺌)
 }
 
 // ---------- 누르면 바로 처리: 카드 전부 / 묶음 하나 / 파일 하나 ----------
@@ -1450,31 +1446,36 @@ static void DrawWebTab(Rect r) {
         n++;
         std::wstring st; Color sc; int up = 0;
         int s = WebState(c, st, sc, up);
-        Rect cd{r.l, y, r.r, y + 66};
+        Rect cd{r.l, y, r.r, y + 60};
         Card(cd);
-        g_cv.Dot(cd.l + 16, cd.t + 20, 4, sc);
-        std::wstring nm = c.label.empty() ? W(c.name) : c.label;
-        float nw = std::min(g_cv.TextWidth(nm, {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD}) + 2, cd.w() - 230);
-        g_cv.Text(nm, {cd.l + 30, cd.t + 10, cd.l + 30 + nw, cd.t + 30}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
-        std::wstring where = WebMount(c);
-        std::wstring chip = where.size() <= 3 ? where + L" 드라이브" : L"폴더";
-        float cw = g_cv.TextWidth(chip, {10.5f}) + 14;
-        Rect cr{cd.l + 36 + nw, cd.t + 12, cd.l + 36 + nw + cw, cd.t + 28};
-        g_cv.Fill(cr, Hex(0x33C08BFF), 8);
-        g_cv.Text(chip, cr, col::Purple(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-        if (IsCloudConn(c)) {
-            g_cv.Icon(0xE753, {cd.l + 30, cd.t + 34, cd.l + 46, cd.t + 54}, CloudColor(CloudType(c)), 12);
-            g_cv.Text(std::wstring(CloudName(CloudType(c))) + L"  ↔  " + where, {cd.l + 50, cd.t + 34, cd.r - 200, cd.t + 54}, col::Muted(), {11});
-        } else g_cv.Text(L"NAS '" + W(c.name) + L"'  ↔  " + where, {cd.l + 30, cd.t + 34, cd.r - 200, cd.t + 54}, col::Muted(), {11});
-        g_cv.Text(st, {cd.r - 196, cd.t + 34, cd.r - 12, cd.t + 54}, sc, {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
-        // 오른쪽 위: [열기] [연결 끊기 / 연결]
         bool on = s != 0;
-        Rect tb{cd.r - 104, cd.t + 9, cd.r - 12, cd.t + 33};
-        Btn(H_WEBTOG + i, tb, on ? L"연결 끊기" : L"연결", on ? 0xE8CD : 0xE8CE,
-            on ? (up ? L"드라이브를 뗍니다. 지금 올리는 파일은 다 올린 뒤에 뗍니다. NAS의 파일은 그대로입니다." : L"드라이브를 뗍니다. 고치던 파일은 NAS에 올린 뒤 뗍니다. NAS의 파일은 그대로입니다.")
-               : L"드라이브를 다시 붙입니다 (NAS 목록을 받아 1~2초 뒤 탐색기에 보임)", on ? 0 : 2, 11.5f);
-        if (s == 2) Btn(H_WEBOPEN + i, {cd.r - 172, cd.t + 9, cd.r - 110, cd.t + 33}, L"열기", 0xE838, L"탐색기에서 " + where + L" 열기", 0, 11.5f);
-        if (IsCloudConn(c) && s == 0) Btn(H_WEBDEL + i, {cd.r - 172, cd.t + 9, cd.r - 110, cd.t + 33}, L"빼기", 0xE74D, L"목록에서 뺍니다. 클라우드의 파일은 그대로이고, 이 PC의 로그인 정보만 지웁니다.", 0, 11.5f);
+        std::wstring where = WebMount(c);
+        // 왼쪽: 서비스 그림 + 드라이브 문자 (RaiDrive 처럼)
+        Rect ic{cd.l + 10, cd.t + 10, cd.l + 50, cd.t + 50};
+        Color tint = IsCloudConn(c) ? CloudColor(CloudType(c)) : c.name.rfind("~phone:", 0) == 0 ? col::Purple() : col::Blue();
+        g_cv.Fill(ic, on ? Color{tint.r, tint.g, tint.b, 0.22f} : col::White(0.06f), 9);
+        wchar_t glyph = IsCloudConn(c) ? 0xE753 : c.name.rfind("~phone:", 0) == 0 ? 0xE8EA : 0xEDA2;
+        g_cv.Icon(glyph, {ic.l, ic.t + 2, ic.r, ic.t + 24}, on ? tint : col::Muted(), 15);
+        g_cv.Text(where.size() <= 3 ? where : L"폴더", {ic.l, ic.t + 23, ic.r, ic.b - 2}, on ? col::Text() : col::Muted(), {10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, ui::Center});
+        // 가운데: 이름 / 어디 ↔ 어디 · 상태
+        std::wstring nm = c.label.empty() ? W(c.name) : c.label;
+        g_cv.Text(nm, {cd.l + 60, cd.t + 10, cd.r - 140, cd.t + 30}, on ? col::Text() : col::Sub(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+        std::wstring src = IsCloudConn(c) ? std::wstring(CloudName(CloudType(c))) : c.name.rfind("~phone:", 0) == 0 ? L"휴대폰 " + W(c.name.substr(7)) : L"NAS '" + W(c.name) + L"'";
+        float sw2 = g_cv.TextWidth(st, {11}) + 4;
+        g_cv.Text(src + L" ↔ " + where, {cd.l + 60, cd.t + 31, cd.r - 140 - sw2 - 8 + 120, cd.t + 50}, col::Muted(), {11});
+        g_cv.Dot(cd.r - 140 + 120 - sw2 - 2 - 6, cd.t + 41, 3, sc);
+        g_cv.Text(st, {cd.r - 20 - sw2, cd.t + 31, cd.r - 20 + 0, cd.t + 50}, sc, {11});
+        // 오른쪽 위: [열기 아이콘] [빼기 아이콘] [켜기·끄기 스위치]
+        Rect sw{cd.r - 58, cd.t + 9, cd.r - 14, cd.t + 31};
+        bool hov = g_cv.hover == H_WEBTOG + i;
+        g_cv.Fill(sw, on ? (hov ? Hex(0xFF4A7FE8) : Hex(0xFF3B6FD8)) : (hov ? col::White(0.22f) : col::White(0.14f)), 11);
+        g_cv.Dot(on ? sw.r - 11 : sw.l + 11, (sw.t + sw.b) / 2, 8, col::White(s == 1 ? 0.6f : 1));
+        g_cv.AddHit(sw, H_WEBTOG + i,
+            on ? (up ? L"끄기 — 드라이브를 뗍니다. 지금 올리는 파일은 다 올린 뒤에 뗍니다. 파일은 그대로입니다." : L"끄기 — 드라이브를 뗍니다. 고치던 파일은 올린 뒤 뗍니다. 파일은 그대로입니다.")
+               : L"켜기 — 드라이브를 다시 붙입니다 (1~2초 뒤 탐색기에 보임)");
+        float bx = sw.l - 6;
+        if (s == 2) { Btn(H_WEBOPEN + i, {bx - 28, cd.t + 6, bx, cd.t + 34}, L"", 0xE838, L"탐색기에서 " + where + L" 열기", 1); bx -= 32; }
+        if (IsCloudConn(c) && s == 0) { Btn(H_WEBDEL + i, {bx - 28, cd.t + 6, bx, cd.t + 34}, L"", 0xE74D, L"목록에서 뺍니다. 클라우드의 파일은 그대로이고, 이 PC의 로그인 정보만 지웁니다.", 1); bx -= 32; }
         y = cd.b + 8;
     }
     if (!n) {
