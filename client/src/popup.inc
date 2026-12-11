@@ -997,7 +997,7 @@ static void DrawHeld(Rect r, const Overall& o) {
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     g_heldShownN = shown;
     if (o.held > shown) { g_cv.Text(Fmt(L"외 %lld개는 이것을 처리한 뒤 다시 보여 드립니다", o.held - shown), {in.l, y, in.r, y + 16}, col::Muted(), {10.5f}); y += 18; }
-    g_cv.Text(L"▸ 를 누르면 파일마다 · 누르면 바로 처리 (지운 것은 휴지통·#recycle 에서 되살림)", {in.l, y, in.r - 64, y + 16}, Hex(0xFF7D838C), {10.5f});
+    g_cv.Text(L"▸ 파일마다 보기 · 누르면 바로 처리 · 지운 것은 휴지통·#recycle 에", {in.l, y, in.r - 64, y + 16}, Hex(0xFF7D838C), {10.5f});
     Rect lr{in.r - 62, y, in.r, y + 16};
     g_cv.Text(L"전체 목록", lr, g_cv.hover == H_HELDLIST ? col::Text() : Hex(0xFF8AB4FF), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
     g_cv.AddHit(lr, H_HELDLIST, L"지워지려는 파일·폴더 전체 목록을 메모장으로 엽니다");
