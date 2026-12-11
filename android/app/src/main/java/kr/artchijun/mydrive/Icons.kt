@@ -78,8 +78,38 @@ class Glyph(private val kind: String, private val color: Int) : Drawable() {
             "cloud" -> { path.reset(); path.moveTo(7f, 18.5f); path.lineTo(17.5f, 18.5f); path.cubicTo(20.5f, 18.5f, 21.5f, 15.8f, 20.6f, 14f); path.cubicTo(19.8f, 12.4f, 18.4f, 11.8f, 17.2f, 12f)
                 path.cubicTo(16.8f, 8.6f, 14.4f, 6.5f, 11.6f, 6.5f); path.cubicTo(9f, 6.5f, 7f, 8.4f, 6.6f, 10.8f); path.cubicTo(4.2f, 11.2f, 2.8f, 13.1f, 3f, 15f); path.cubicTo(3.2f, 17f, 4.9f, 18.5f, 7f, 18.5f); path.close(); cv.drawPath(path, p) }
             "grid" -> { rr(4f, 4f, 10.5f, 10.5f, 1.5f); rr(13.5f, 4f, 20f, 10.5f, 1.5f); rr(4f, 13.5f, 10.5f, 20f, 1.5f); rr(13.5f, 13.5f, 20f, 20f, 1.5f) }
+            // 폴더 동기화: 위·아래 두 화살표가 도는 모양 (⟳⟲)
+            "sync" -> {
+                fun pt(a: Float) = Math.toRadians(a.toDouble()).let { floatArrayOf(12 + 7 * Math.cos(it).toFloat(), 12 + 7 * Math.sin(it).toFloat()) }
+                val o = RectF(5f, 5f, 19f, 19f)
+                cv.drawArc(o, 200f, 135f, false, p); val e1 = pt(335f); poly(e1[0] - 3.4f, e1[1] - 0.2f, e1[0], e1[1], e1[0] + 0.6f, e1[1] - 3.4f)
+                cv.drawArc(o, 20f, 135f, false, p); val e2 = pt(155f); poly(e2[0] + 3.4f, e2[1] + 0.2f, e2[0], e2[1], e2[0] - 0.6f, e2[1] + 3.4f)
+            }
+            // 구글 드라이브: 구름 모양에 초록·노랑·파랑 세 띠 (PC 앱 드라이브 아이콘과 같은 모양)
+            "gdrive" -> {
+                cloudPath(path, 0f, 0f, 1f)
+                cv.save(); cv.clipPath(path)
+                f.color = 0xFF34A853.toInt(); cv.drawRect(0f, 0f, 9.2f, 24f, f)
+                f.color = 0xFFFBBC04.toInt(); cv.drawRect(9.2f, 0f, 14.6f, 24f, f)
+                f.color = 0xFF4285F4.toInt(); cv.drawRect(14.6f, 0f, 24f, 24f, f)
+                cv.restore(); f.color = color
+            }
+            // 원드라이브: 짙은 파랑 구름 뒤에 밝은 파랑 구름
+            "onedrive" -> {
+                cloudPath(path, -1.6f, -3.2f, 0.82f); f.color = 0xFF0364B8.toInt(); cv.drawPath(path, f)
+                cloudPath(path, 1.2f, 0.3f, 0.92f); f.color = 0xFF28A8EA.toInt(); cv.drawPath(path, f)
+                f.color = color
+            }
         }
         cv.restore()
+    }
+    // "cloud" 과 같은 구름 경로 (옮기고 늘려서)
+    private fun cloudPath(path: Path, tx: Float, ty: Float, sc: Float) {
+        fun x(v: Float) = v * sc + tx; fun y(v: Float) = v * sc + ty
+        path.reset(); path.moveTo(x(7f), y(18.5f)); path.lineTo(x(17.5f), y(18.5f))
+        path.cubicTo(x(20.5f), y(18.5f), x(21.5f), y(15.8f), x(20.6f), y(14f)); path.cubicTo(x(19.8f), y(12.4f), x(18.4f), y(11.8f), x(17.2f), y(12f))
+        path.cubicTo(x(16.8f), y(8.6f), x(14.4f), y(6.5f), x(11.6f), y(6.5f)); path.cubicTo(x(9f), y(6.5f), x(7f), y(8.4f), x(6.6f), y(10.8f))
+        path.cubicTo(x(4.2f), y(11.2f), x(2.8f), y(13.1f), x(3f), y(15f)); path.cubicTo(x(3.2f), y(17f), x(4.9f), y(18.5f), x(7f), y(18.5f)); path.close()
     }
     override fun setAlpha(alpha: Int) { p.alpha = alpha; f.alpha = alpha }
     override fun setColorFilter(cf: ColorFilter?) { p.colorFilter = cf; f.colorFilter = cf }

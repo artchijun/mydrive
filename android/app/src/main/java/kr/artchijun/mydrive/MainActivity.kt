@@ -761,7 +761,7 @@ class MainActivity : Activity(), Transfers.Listener {
         return listOf(Triple("phone", "휴대폰", phone), Triple("nas", "NAS", nas), Triple("cloud", "클라우드", cloud),
             Triple("fav", "즐겨찾기", favList().map { l -> Row(1, tabTitle(l), placeText(l).substringBeforeLast('/').substringAfterLast('/'), icon = tabIcon(l), go = l) }),
             Triple("tools", "도구", listOf(Row(1, "저장소 분석", "큰 파일 · 중복", icon = g("chart", ui.accent), act = { pickAnalyze() }),
-                Row(1, "폴더 동기화", Sync.summary(this), icon = g("refresh", ui.accent), act = { SyncActivity.open(this) }),
+                Row(1, "폴더 동기화", Sync.summary(this), icon = g("sync", ui.accent), act = { SyncActivity.open(this) }),
                 Row(1, "PC 에서 열기", if (PhoneShareService.running) "켜짐" else "꺼짐 · 누르면 켬", icon = g("pc", if (PhoneShareService.running) ui.accent else ui.sub), act = { togglePhoneShare() }),
                 Row(1, "휴지통", tr?.let { if (it.first == 0) "비어 있음" else sz(it.second) } ?: "", icon = g("trash", ui.sub), go = Loc.TRASH),
                 Row(1, "설정", "화면 · 연결", icon = g("settings", ui.sub), act = { openSettings() }))))
@@ -792,7 +792,8 @@ class MainActivity : Activity(), Transfers.Listener {
     // ---------- 클라우드 ----------
     private val cloudSub = HashMap<String, String>()
     private var cloudStamp = -1
-    private fun cloudIcon(id: String, on: Boolean = true) = Glyph("cloud", if (!on) ui.sub else if (id.startsWith("gd")) 0xFF34A853.toInt() else 0xFF2F8FE8.toInt())
+    // 클라우드는 서비스 모양 그대로 (구글: 세 띠 구름, 원드라이브: 파란 구름 둘). 아직 못 쓰는 것은 회색 구름
+    private fun cloudIcon(id: String, on: Boolean = true) = if (!on) Glyph("cloud", ui.sub) else Glyph(if (id.startsWith("gd")) "gdrive" else "onedrive", ui.text)
     /** 클라우드 추가: 구글 드라이브(휴대폰 계정) · 구글 드라이브(브라우저) · 원드라이브 */
     private fun addCloud() {
         val od = CloudDrive.make(this, "od", "od")
@@ -1499,7 +1500,7 @@ class MainActivity : Activity(), Transfers.Listener {
         webRoots.forEach { r -> item(g("globe", ui.accent), r.name, "웹 폴더 · NAS ${r.share}") { openInTab(Loc("nas", "~" + r.name)) } }
         item(g("trash", ui.sub), "휴지통") { openInTab(Loc.TRASH) }
         item(g("chart", ui.sub), "저장소 분석", "휴대폰 · 큰 파일 · 중복 파일") { pickAnalyze() }
-        item(g("refresh", ui.sub), "폴더 동기화", Sync.summary(this)) { SyncActivity.open(this) }
+        item(g("sync", ui.sub), "폴더 동기화", Sync.summary(this)) { SyncActivity.open(this) }
         item(g("pc", if (PhoneShareService.running) ui.accent else ui.sub), "PC 에서 이 휴대폰 열기", PhoneShareService.summary()) { togglePhoneShare() }
         val rec = recentList().filter { !favs.contains(it) }.take(8)
         if (rec.isNotEmpty()) { head("최근 위치"); rec.forEach { l -> item(g("history", ui.sub), tabTitle(l), placeText(l)) { openInTab(l) } } }

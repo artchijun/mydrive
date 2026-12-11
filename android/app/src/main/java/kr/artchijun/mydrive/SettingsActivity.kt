@@ -77,7 +77,7 @@ class SettingsActivity : Activity() {
         body.removeAllViews()
         // ===== 동기화 =====
         head("동기화")
-        item("refresh", "폴더 동기화", "휴대폰 폴더와 NAS 폴더를 짝지어 실시간·주기적·원할 때 맞춥니다", Sync.summary(this)) { startActivity(Intent(this, SyncActivity::class.java)) }
+        item("sync", "폴더 동기화", "휴대폰 폴더와 NAS 폴더를 짝지어 실시간·주기적·원할 때 맞춥니다", Sync.summary(this)) { startActivity(Intent(this, SyncActivity::class.java)) }
         // ===== 화면 =====
         head("화면")
         val themes = arrayOf("어두운 화면 (Myplorer 기본)", "밝은 화면", "휴대폰 설정 따름")
@@ -147,7 +147,7 @@ class SettingsActivity : Activity() {
             ask("인터넷 주소", pf.outside) { pf.outside = it.trimEnd('/'); changed() }
         }
         item("refresh", "연결 확인", "두 주소에 지금 닿는지 확인합니다") { checkConn() }
-        for (c in CloudDrive.all(this)) item("cloud", "${c.title} 연결 끊기", "이 휴대폰의 로그인 정보만 지웁니다. 클라우드의 파일은 그대로", c.account) {
+        for (c in CloudDrive.all(this)) item(if (c.kind == "gd") "gdrive" else "onedrive", "${c.title} 연결 끊기", "이 휴대폰의 로그인 정보만 지웁니다. 클라우드의 파일은 그대로", c.account) {
             AlertDialog.Builder(this).setMessage("${c.title} (${c.account}) 연결을 끊을까요?").setPositiveButton("끊기") { _, _ -> c.disconnect(); changed() }.setNegativeButton("취소", null).show() }
         item("plus", "구글 드라이브 연결", "휴대폰에 로그인된 구글 계정을 골라 붙입니다. 여러 계정도 됩니다. 파일은 휴대폰과 구글 사이에서만 오갑니다") { CloudConnectActivity.start(this) }
 
