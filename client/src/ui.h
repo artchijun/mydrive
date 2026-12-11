@@ -75,6 +75,8 @@ public:
     float TextWidth(const std::wstring& s, const TextOpt& o);
     float TextHeight(const std::wstring& s, float width, const TextOpt& o);
     void Icon(wchar_t glyph, Rect r, Color c, float size = 13);
+    // 실행 파일 안의 아이콘 자원(.ico)을 색 그대로 그림 — 클라우드 서비스 그림 등
+    void ResIcon(int id, Rect r, float opacity = 1);
     void Line(float x1, float y1, float x2, float y2, Color c, float w = 1);
     void Dot(float cx, float cy, float rad, Color c);
     void PushClip(Rect r);
@@ -94,6 +96,7 @@ private:
     D2D1_SIZE_F size_{};
     std::map<uint64_t, ID2D1SolidColorBrush*> brushes_;
     std::map<uint64_t, IDWriteTextFormat*> formats_;
+    std::map<uint64_t, ID2D1Bitmap*> bitmaps_;
     ID2D1SolidColorBrush* Brush(Color c);
     IDWriteTextFormat* Format(const TextOpt& o);
     void Release();

@@ -1,5 +1,6 @@
 # 클라우드 드라이브 아이콘 — 구글 드라이브(cloud_gdrive.ico) · 원드라이브(cloud_onedrive.ico)
-#   각 서비스의 색을 쓴 구름 모양 (회사 로고를 그대로 옮기지 않음). 탐색기 드라이브 아이콘(302·303)에 씀
+#   구글 드라이브: 사용자가 준 그림(gdrive_src.png, 바탕 투명)을 줄여 씀 · 원드라이브: 파란 구름 둘
+#   탐색기 드라이브 아이콘(302·303)과 팝업 웹드라이브 칸에 씀
 import os
 from PIL import Image, ImageDraw
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -10,6 +11,8 @@ def cloud_mask(W, sc=1.0, ox=0.0, oy=0.0):
     d.rounded_rectangle([W*(ox+0.19), W*(oy+0.56), W*(ox+0.88), W*(oy+0.74)], W*0.09, fill=255)
     return m
 def gdrive(n):
+    return Image.open(os.path.join(HERE, "gdrive_src.png")).convert("RGBA").resize((n, n), Image.LANCZOS)
+def gdrive_old(n):
     S = 8; W = n*S
     im = Image.new("RGBA", (W, W), (0, 0, 0, 0))
     bands = Image.new("RGBA", (W, W)); d = ImageDraw.Draw(bands)

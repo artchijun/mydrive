@@ -529,7 +529,7 @@ static std::vector<std::pair<int, std::string>> g_xferRefs;   // 처리 중인 �
 static void Popup_Invalidate() { if (g_pop && IsWindowVisible(g_pop)) InvalidateRect(g_pop, nullptr, FALSE); }
 
 // 버튼 그리기 (style: 0 보통 / 1 테두리 없음 / 2 고른 칩 / 3 빨강)
-static void Btn(int id, Rect r, const std::wstring& text, wchar_t glyph = 0, const std::wstring& tip = L"", int style = 0, float fs = 12) {
+static void Btn(int id, Rect r, const std::wstring& text, wchar_t glyph = 0, const std::wstring& tip = L"", int style = 0, float fs = 12, int res = 0) {
     bool hot = g_cv.hover == id, down = g_cv.pressed == id && hot;
     Color bg = style == 1 ? col::White(0) : style == 2 ? Hex(0x2E5B9BFF) : style == 3 ? Hex(0x66E5484D) : col::White(0.086f);
     if (hot) bg = style == 3 ? Hex(0x99E5484D) : col::White(down ? 0.27f : 0.17f);
@@ -538,7 +538,8 @@ static void Btn(int id, Rect r, const std::wstring& text, wchar_t glyph = 0, con
     float gw = glyph ? fs + (text.empty() ? 0 : 6) : 0;
     float x = r.l + (r.w() - tw - gw) / 2;
     Color fg = style == 2 ? col::Text() : col::Text();
-    if (glyph) g_cv.Icon(glyph, {x, r.t, x + fs + 1, r.b}, fg, fs - 0.5f);
+    if (res) { float m = (r.t + r.b) / 2, h = fs + 3; g_cv.ResIcon(res, {x - 1, m - h / 2, x - 1 + h, m + h / 2}); }   // 서비스 그림(색 그대로)
+    else if (glyph) g_cv.Icon(glyph, {x, r.t, x + fs + 1, r.b}, fg, fs - 0.5f);
     if (!text.empty()) g_cv.Text(text, {x + gw, r.t, r.r, r.b}, fg, {fs});
     g_cv.AddHit(r, id, tip);
 }
@@ -1400,13 +1401,13 @@ static void DrawWebTab(Rect r) {
     g_cv.Text(L"끊어도 NAS·클라우드의 파일은 그대로입니다", {hd.l + 42, hd.t + 44, hd.r - 12, hd.t + 60}, col::Muted(), {10.5f});
     {
         float bx = hd.l + 14, by = hd.t + 66;
-        auto add = [&](int id, const wchar_t* t, int glyph, const wchar_t* tip) {
+        auto add = [&](int id, const wchar_t* t, int glyph, const wchar_t* tip, int res = 0) {
             float w = BtnW(t, glyph, 11.5f, 12);
-            Btn(id, {bx, by, bx + w, by + 26}, t, glyph, tip, 0, 11.5f);
+            Btn(id, {bx, by, bx + w, by + 26}, t, glyph, tip, 0, 11.5f, res);
             bx += w + 6;
         };
-        add(H_CLOUDADD + 0, L"Google Drive", 0xE753, L"구글 계정으로 로그인해 구글 드라이브를 드라이브 문자로 붙입니다 (문자는 다음에 고름)");
-        add(H_CLOUDADD + 1, L"OneDrive", 0xE753, L"마이크로소프트 계정으로 로그인해 원드라이브를 드라이브 문자로 붙입니다 (문자는 다음에 고름)");
+        add(H_CLOUDADD + 0, L"Google Drive", 0xE753, L"구글 계정으로 로그인해 구글 드라이브를 드라이브 문자로 붙입니다 (문자는 다음에 고름)", 302);
+        add(H_CLOUDADD + 1, L"OneDrive", 0xE753, L"마이크로소프트 계정으로 로그인해 원드라이브를 드라이브 문자로 붙입니다 (문자는 다음에 고름)", 303);
         add(H_WEBADD, L"NAS 폴더", 0xE710, L"설정을 열어 NAS 폴더를 웹드라이브로 새로 등록합니다 (NAS 폴더 · 드라이브 문자)");
     }
     float y = hd.b + 10;
@@ -1453,9 +1454,10 @@ static void DrawWebTab(Rect r) {
         // 왼쪽: 서비스 그림 + 드라이브 문자 (RaiDrive 처럼)
         Rect ic{cd.l + 10, cd.t + 10, cd.l + 50, cd.t + 50};
         Color tint = IsCloudConn(c) ? CloudColor(CloudType(c)) : c.name.rfind("~phone:", 0) == 0 ? col::Purple() : col::Blue();
-        g_cv.Fill(ic, on ? Color{tint.r, tint.g, tint.b, 0.22f} : col::White(0.06f), 9);
-        wchar_t glyph = IsCloudConn(c) ? 0xE753 : c.name.rfind("~phone:", 0) == 0 ? 0xE8EA : 0xEDA2;
-        g_cv.Icon(glyph, {ic.l, ic.t + 2, ic.r, ic.t + 24}, on ? tint : col::Muted(), 15);
+        bool cloud = IsCloudConn(c);
+        g_cv.Fill(ic, cloud ? col::White(on ? 0.10f : 0.05f) : on ? Color{tint.r, tint.g, tint.b, 0.22f} : col::White(0.06f), 9);
+        if (cloud) g_cv.ResIcon(CloudType(c) == "drive" ? 302 : 303, {ic.l + 10, ic.t + 3, ic.r - 10, ic.t + 23}, on ? 1.f : 0.4f);   // 서비스 그림(색 그대로)
+        else g_cv.Icon(c.name.rfind("~phone:", 0) == 0 ? 0xE8EA : 0xEDA2, {ic.l, ic.t + 2, ic.r, ic.t + 24}, on ? tint : col::Muted(), 15);
         g_cv.Text(where.size() <= 3 ? where : L"폴더", {ic.l, ic.t + 23, ic.r, ic.b - 2}, on ? col::Text() : col::Muted(), {10.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD, ui::Center});
         // 가운데: 이름 / 어디 ↔ 어디 · 상태
         std::wstring nm = c.label.empty() ? W(c.name) : c.label;

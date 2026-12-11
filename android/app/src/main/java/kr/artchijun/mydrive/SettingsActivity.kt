@@ -61,7 +61,7 @@ class SettingsActivity : Activity() {
         val d = ui.label(desc, 12.5f, ui.sub).apply { layoutParams = ui.lp(top = 2) }
         val text = ui.col(t, d).apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(18) } }
         if (value.isNotEmpty()) text.addView(ui.label(value, 13f, ui.accent).apply { layoutParams = ui.lp(top = 3); setSingleLine(); ellipsize = TextUtils.TruncateAt.MIDDLE })
-        val row = ui.row(ImageView(this).apply { setImageDrawable(Glyph(icon, ui.sub)); layoutParams = LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)) }, text).apply {
+        val row = ui.row(ImageView(this).apply { setImageDrawable(if (icon == "gdrive") getDrawable(R.drawable.gdrive) else Glyph(icon, ui.sub)); layoutParams = LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)) }, text).apply {
             setPadding(ui.dp(20), ui.dp(13), ui.dp(16), ui.dp(13)); background = ui.press(null)
             setOnClickListener { onClick() }
         }

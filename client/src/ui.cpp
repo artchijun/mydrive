@@ -52,6 +52,8 @@ bool Canvas::Init(HWND h) {
 void Canvas::Release() {
     for (auto& [k, b] : brushes_) b->Release();
     brushes_.clear();
+    for (auto& [k, b] : bitmaps_) if (b) b->Release();
+    bitmaps_.clear();
     if (rt_) { rt_->Release(); rt_ = nullptr; }
 }
 void Canvas::Resize() {
@@ -146,6 +148,31 @@ float Canvas::TextHeight(const std::wstring& s, float width, const TextOpt& o) {
 void Canvas::Icon(wchar_t glyph, Rect r, Color c, float size) {
     TextOpt o; o.size = size; o.icon = true; o.align = Center;
     Text(std::wstring(1, glyph), r, c, o);
+}
+void Canvas::ResIcon(int id, Rect r, float opacity) {
+    int px = (int)(std::min(r.r - r.l, r.b - r.t) * scale + 0.5f);
+    if (px <= 0) return;
+    uint64_t k = ((uint64_t)id << 16) | (uint64_t)px;
+    auto it = bitmaps_.find(k);
+    if (it == bitmaps_.end()) {
+        ID2D1Bitmap* bm = nullptr;
+        HICON hi = (HICON)LoadImageW(GetModuleHandleW(nullptr), MAKEINTRESOURCEW(id), IMAGE_ICON, px, px, LR_DEFAULTCOLOR);
+        IWICImagingFactory* wic = nullptr;
+        if (hi && SUCCEEDED(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&wic)))) {
+            IWICBitmap* wb = nullptr; IWICFormatConverter* cv = nullptr;
+            if (SUCCEEDED(wic->CreateBitmapFromHICON(hi, &wb)) && SUCCEEDED(wic->CreateFormatConverter(&cv)) &&
+                SUCCEEDED(cv->Initialize(wb, GUID_WICPixelFormat32bppPBGRA, WICBitmapDitherTypeNone, nullptr, 0, WICBitmapPaletteTypeCustom)))
+                rt_->CreateBitmapFromWicBitmap(cv, nullptr, &bm);
+            if (cv) cv->Release();
+            if (wb) wb->Release();
+            wic->Release();
+        }
+        if (hi) DestroyIcon(hi);
+        it = bitmaps_.emplace(k, bm).first;
+    }
+    if (!it->second) return;
+    float s = std::min(r.r - r.l, r.b - r.t), x = (r.l + r.r - s) / 2, y = (r.t + r.b - s) / 2;
+    rt_->DrawBitmap(it->second, D2D1::RectF(x, y, x + s, y + s), opacity, D2D1_BITMAP_INTERPOLATION_MODE_LINEAR);
 }
 void Canvas::Line(float x1, float y1, float x2, float y2, Color c, float w) {
     rt_->DrawLine(D2D1::Point2F(x1, y1), D2D1::Point2F(x2, y2), Brush(c), w);

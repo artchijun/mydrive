@@ -793,7 +793,8 @@ class MainActivity : Activity(), Transfers.Listener {
     private val cloudSub = HashMap<String, String>()
     private var cloudStamp = -1
     // 클라우드는 서비스 모양 그대로 (구글: 세 띠 구름, 원드라이브: 파란 구름 둘). 아직 못 쓰는 것은 회색 구름
-    private fun cloudIcon(id: String, on: Boolean = true) = if (!on) Glyph("cloud", ui.sub) else Glyph(if (id.startsWith("gd")) "gdrive" else "onedrive", ui.text)
+    // 구글 드라이브는 서비스 그림(res/drawable-nodpi/gdrive.png) 그대로, 원드라이브는 파란 구름 둘
+    private fun cloudIcon(id: String, on: Boolean = true): Drawable = if (!on) Glyph("cloud", ui.sub) else if (id.startsWith("gd")) getDrawable(R.drawable.gdrive)!! else Glyph("onedrive", ui.text)
     /** 클라우드 추가: 구글 드라이브(휴대폰 계정) · 구글 드라이브(브라우저) · 원드라이브 */
     private fun addCloud() {
         val od = CloudDrive.make(this, "od", "od")
