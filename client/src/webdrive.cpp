@@ -11,6 +11,7 @@
 #include "../third_party/json.hpp"
 #include <sddl.h>
 #include <shlobj.h>
+#include <shellapi.h>
 #include <shared_mutex>
 #include <unordered_map>
 #include <map>
