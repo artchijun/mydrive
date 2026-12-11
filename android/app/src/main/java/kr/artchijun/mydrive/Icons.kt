@@ -105,7 +105,8 @@ class Glyph(private val kind: String, private val color: Int) : Drawable() {
     }
     // "cloud" 과 같은 구름 경로 (옮기고 늘려서)
     private fun cloudPath(path: Path, tx: Float, ty: Float, sc: Float) {
-        fun x(v: Float) = v * sc + tx; fun y(v: Float) = v * sc + ty
+        fun x(v: Float) = v * sc + tx
+        fun y(v: Float) = v * sc + ty
         path.reset(); path.moveTo(x(7f), y(18.5f)); path.lineTo(x(17.5f), y(18.5f))
         path.cubicTo(x(20.5f), y(18.5f), x(21.5f), y(15.8f), x(20.6f), y(14f)); path.cubicTo(x(19.8f), y(12.4f), x(18.4f), y(11.8f), x(17.2f), y(12f))
         path.cubicTo(x(16.8f), y(8.6f), x(14.4f), y(6.5f), x(11.6f), y(6.5f)); path.cubicTo(x(9f), y(6.5f), x(7f), y(8.4f), x(6.6f), y(10.8f))
