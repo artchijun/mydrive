@@ -325,6 +325,7 @@ struct Overall {
     int heldMoved = 0; std::wstring heldMovedTo;   // 보류 중 다른 동기화 작업으로 옮겨진 것으로 보이는 파일 수와 그 작업
     int64_t heldSince = 0;                         // 보류를 처음 알아챈 때 (ms)
     bool offline = false;
+    bool settling = false;   // 방금 일이 끝남 (4초 동안 '동기화 중' 유지)
 };
 static uint64_t g_offlineSince = 0;
 static bool g_heldDemo = GetEnvironmentVariableW(L"MYDRIVE_HELD_DEMO", nullptr, 0) > 0;
@@ -360,11 +361,15 @@ static Overall GetOverall() {
     uint64_t now = GetTickCount64();
     if (anyOffline) { if (!g_offlineSince) g_offlineSince = now; } else g_offlineSince = 0;
     o.offline = g_offlineSince && now - g_offlineSince > 20000;   // 잠깐 끊긴 것은 넘김
+    // 작은 파일이 잇따라 오가면 '동기화 중'↔'대기 중'이 초마다 깜박임 → 마지막 일이 끝나고 4초 동안은 '동기화 중'을 유지
+    static uint64_t lastBusy = 0;
+    if (busy || o.xfers) lastBusy = now;
+    o.settling = !(busy || o.xfers) && lastBusy && now - lastBusy < 4000;
     if (g_engines.empty()) { o.state = T_NET; o.text = L"연결 없음"; o.color = col::Orange(); }
     else if (!o.stuck.empty() || o.held > 0) { o.state = T_STUCK; o.text = o.held > 0 && o.stuck.empty() ? L"확인 필요" : L"막힘"; o.color = col::Red(); }
     else if (AllPaused()) { o.state = T_HOLD; o.text = L"동기화 멈춤"; o.color = col::Hold(); }
     else if (o.offline) { o.state = T_NET; o.text = L"연결 안 됨"; o.color = col::Orange(); }
-    else if (busy || o.xfers) { o.state = T_SYNC; o.text = L"동기화 중"; o.color = col::Blue(); }
+    else if (busy || o.xfers || o.settling) { o.state = T_SYNC; o.text = L"동기화 중"; o.color = col::Blue(); }
     else { o.state = T_IDLE; o.text = L"대기 중"; o.color = col::Green(); }
     return o;
 }
@@ -568,8 +573,9 @@ static void DrawNow(Rect r, const Overall& o) {
     else if (!xs.empty()) {
         g = (ups && downs) ? 0xE895 : ups ? 0xE898 : 0xE896; c = (ups && !downs) ? col::Up() : col::Green(); tile = Alpha(c, 0.14f);
         label = (ups && downs) ? Fmt(L"올리고 받는 중 · %d개 동시에", ups + downs) : ups ? Fmt(L"NAS로 올리는 중 · %d개 동시에", ups) : Fmt(L"NAS에서 받는 중 · %d개 동시에", downs);
-        where = o.pend > 0 ? Fmt(L"남은 일 %lld개 · 작은 파일 3개, 큰 파일 2개씩 따로", o.pend) : L"작은 파일 3개, 큰 파일(8 MB 이상) 2개씩 따로 처리";
+        where = o.pend > 0 ? Fmt(L"남은 일 %lld개 · 작은 파일 8개, 큰 파일 2개씩 따로", o.pend) : L"작은 파일 8개, 큰 파일(8 MB 이상) 2개씩 따로 처리";
     } else if (o.pend > 0) { label = Fmt(L"맞추는 중 · %lld개 남음", o.pend); }
+    else if (o.settling) { g = 0xE895; c = col::Blue(); tile = Alpha(c, 0.14f); label = L"맞추는 중"; where = L"이어서 오는 파일이 있는지 보는 중"; }
     else if (o.wait > 0) { g = 0xE916; c = col::Purple(); tile = Alpha(c, 0.14f); label = Fmt(L"다른 프로그램이 쓰는 파일 %lld개를 기다리는 중", o.wait); where = L"그 프로그램이 파일을 닫으면 바로 이어서 맞춥니다"; }
     else {
         g = 0xE73E; label = L"모두 맞춰져 있습니다";
