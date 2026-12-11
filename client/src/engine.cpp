@@ -18,6 +18,8 @@
 using json = nlohmann::json;
 
 namespace md {
+// '항상 유지'·'공간 확보'를 다 마치지 못했다는 표시 (상태 폴더). 있으면 앱을 켤 때 정한 때를 기다리지 않고 바로 이어감
+static std::wstring PinPendingFile(const std::wstring& stateDir) { return stateDir + L"\\pinpending.txt"; }
 static std::wstring PlainRoot(std::wstring r);
 static int64_t EpochMsNow();
 
@@ -1544,6 +1546,44 @@ bool Engine::RunPass() {
         bool l = it.a == Up || it.a == MkR || it.a == Conflict || it.a == ReplR, r = it.a == Down || it.a == MkL || it.a == Conflict || it.a == ReplL;
         for (std::string q = Parent(it.p); !q.empty(); q = Parent(q)) { if (l) newUnderL.insert(q); if (r) newUnderR.insert(q); }
     }
+    // 받을 것·비울 것이 더 없으면 '이어서 할 일' 표시를 지움 (중간에 꺼지면 남아 다음에 켤 때 바로 이어감)
+    if (hydr.empty() && dehy.empty()) DeleteFileW(PinPendingFile(cfg_.stateDir).c_str());
+    // '항상 유지'로 받기는 맨 먼저: 사용자가 직접 시킨 일이라, 밀린 폴더 만들기·올리기 뒤에 줄 세우지 않음
+    //   (정한 때 연결이 오랜만에 돌면 새 폴더 수천 개를 하나씩 만드느라 몇십 분 뒤에야 받기 시작했음)
+    if (cloudOn_) {
+        // '항상 유지'로 받을 것: 큰 파일(8 MB 이상)은 큰 파일 통로 2개로, 작은 파일은 여기서 통로 8개로 함께
+        //   (전에는 모두 큰 파일 통로 2개로만 받아, 작은 파일이 수천 개인 폴더(.venv 등)가 아주 느렸음)
+        std::vector<Job> smallHyd;
+        for (auto& p : hydr) {
+            if (inflight_.count(p)) continue;
+            Job j; j.kind = Job::Hydrate; j.p = p; j.l = local_[p]; j.r = remote_[p]; j.hasL = true;
+            if (std::max(j.l.s, j.r.s) < 8LL * 1024 * 1024) { smallHyd.push_back(j); continue; }
+            inflight_.insert(p); bigN++;
+            { std::lock_guard<std::mutex> g(qMu_); bigQ_.push_back(j); }
+            qCv_.notify_one();
+        }
+        if (!smallHyd.empty()) {
+            for (auto& j : smallHyd) inflight_.insert(j.p);
+            std::atomic<size_t> next{0};
+            std::atomic<bool> anyJob{false};
+            auto work = [&] {
+                for (size_t k; !stop_ && !Paused() && (k = next++) < smallHyd.size();) {
+                    while (UpperBusy(cfg_.rank) && !stop_) Sleep(200);
+                    if (RunJob(smallHyd[k])) anyJob = true;
+                }
+            };
+            RankGuard hg3(cfg_.rank);
+            L.unlock();
+            int nThreads = (int)std::min<size_t>(8, smallHyd.size());
+            std::vector<std::thread> th;
+            for (int t = 1; t < nThreads; t++) th.emplace_back(work);
+            work();
+            for (auto& t : th) t.join();
+            L.lock();
+            for (auto& j : smallHyd) inflight_.erase(j.p);
+            any |= anyJob.load();
+        }
+    }
     for (auto& it : dirs) {
         if (stop_ || Paused()) return any;
         auto& p = it.p;
@@ -1672,38 +1712,6 @@ bool Engine::RunPass() {
     }
     // 탐색기 연동: 항상 유지 → 받기(큰 파일 통로) / 공간 확보 → 내용 비우기 / 보통 파일 → 자리표시로 바꾸고 '맞춰짐' 표시
     if (cloudOn_) {
-        // '항상 유지'로 받을 것: 큰 파일(8 MB 이상)은 큰 파일 통로 2개로, 작은 파일은 여기서 통로 8개로 함께
-        //   (전에는 모두 큰 파일 통로 2개로만 받아, 작은 파일이 수천 개인 폴더(.venv 등)가 아주 느렸음)
-        std::vector<Job> smallHyd;
-        for (auto& p : hydr) {
-            if (inflight_.count(p)) continue;
-            Job j; j.kind = Job::Hydrate; j.p = p; j.l = local_[p]; j.r = remote_[p]; j.hasL = true;
-            if (std::max(j.l.s, j.r.s) < kBig) { smallHyd.push_back(j); continue; }
-            inflight_.insert(p); bigN++;
-            { std::lock_guard<std::mutex> g(qMu_); bigQ_.push_back(j); }
-            qCv_.notify_one();
-        }
-        if (!smallHyd.empty()) {
-            for (auto& j : smallHyd) inflight_.insert(j.p);
-            std::atomic<size_t> next{0};
-            std::atomic<bool> anyJob{false};
-            auto work = [&] {
-                for (size_t k; !stop_ && !Paused() && (k = next++) < smallHyd.size();) {
-                    while (UpperBusy(cfg_.rank) && !stop_) Sleep(200);
-                    if (RunJob(smallHyd[k])) anyJob = true;
-                }
-            };
-            RankGuard hg3(cfg_.rank);
-            L.unlock();
-            int nThreads = (int)std::min<size_t>(8, smallHyd.size());
-            std::vector<std::thread> th;
-            for (int t = 1; t < nThreads; t++) th.emplace_back(work);
-            work();
-            for (auto& t : th) t.join();
-            L.lock();
-            for (auto& j : smallHyd) inflight_.erase(j.p);
-            any |= anyJob.load();
-        }
         for (auto& p : dehy) {
             if (stop_ || Paused()) return any;
             std::wstring a = Abs(cfg_.localRoot, p);
@@ -2143,8 +2151,14 @@ void Engine::CloudStart() {
 }
 void Engine::CloudStop() { cloud::Disconnect(cc_); }
 
+void Engine::PinAsked() {
+    if (FILE* fp = _wfopen(PinPendingFile(cfg_.stateDir).c_str(), L"wb")) { fputs("1", fp); fclose(fp); }
+    RunNow();
+}
 void Engine::Start() {
     stop_ = false;
+    // 지난번에 '항상 유지'·'공간 확보'를 다 마치지 못하고 꺼졌으면 정한 때를 기다리지 않고 바로 이어서
+    if (GetFileAttributesW(PinPendingFile(cfg_.stateDir).c_str()) != INVALID_FILE_ATTRIBUTES) runNow_ = true;
     { std::lock_guard<std::mutex> g(g_engMu); if (std::find(g_engs.begin(), g_engs.end(), this) == g_engs.end()) g_engs.push_back(this); }
     CloudStart();
     for (int i = 0; i < 2; i++) bigWorkers_.emplace_back([this] { BigWorker(); });
@@ -2368,7 +2382,7 @@ void Engine::WatchMain() {
             if (!e->NextEntryOffset) break;
             e = (FILE_NOTIFY_INFORMATION*)((char*)e + e->NextEntryOffset);
         }
-        if (pinAsk && (cfg_.everyHours != 0 || cfg_.dailyAt >= 0) && !runNow_) { runNow_ = true; LOG("[%s] '항상 유지'/'공간 확보'를 누름 → 정한 때를 기다리지 않고 바로 처리", cfg_.name.c_str()); }
+        if (pinAsk && (cfg_.everyHours != 0 || cfg_.dailyAt >= 0) && !runNow_) { PinAsked(); LOG("[%s] '항상 유지'/'공간 확보'를 누름 → 정한 때를 기다리지 않고 바로 처리", cfg_.name.c_str()); }
         if (real) SetEvent(wake_);
     }
     watchOk_ = false; scanAll_ = true;

@@ -108,6 +108,8 @@ public:
     void Kick() { SetEvent(wake_); }
     // [지금 동기화]: 'N시간마다'·'원할 때만' 작업도 지금 맞춤
     void RunNow() { runNow_ = true; SetEvent(wake_); }
+    // '항상 유지'·'공간 확보'를 누름: 바로 한 번 돌고, 다 받을(비울) 때까지 상태 폴더에 적어 둠 → 앱을 다시 켜도 이어서 (정한 때를 기다리지 않음)
+    void PinAsked();
     int64_t LastPassMs() const { return lastPassMs_; }   // 'N시간마다'·'원할 때만': 마지막으로 맞추기 시작한 때 (1970년부터 ms, 0 = 아직)
     int64_t NextPassMs() const;   // 다음에 맞출 때 (1970년부터 ms, 0 = 정해진 때 없음: 실시간·원할 때만)
     // 조건(PC·드라이브 유휴)을 기다리는 중: 0 아님 · 1 PC 를 쓰는 중 · 2 드라이브가 바쁨
