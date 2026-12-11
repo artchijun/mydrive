@@ -1194,6 +1194,36 @@ bool Engine::RunPass() {
         for (auto& [p, v] : movedTo_) { allowDel_.insert(p); if (!v.first.empty()) n++; }
         if (n) Event("→ 옮긴 것으로 처리", cfg_.name, std::to_string(n) + "개 — " + movedConn_ + " 작업으로 옮겨짐, 옛 자리는 휴지통으로");
     }
+    {   // 파일 하나씩 [지우기]·[되살리기] (묶음 선택보다 먼저: 묶음 되살리기는 지우기로 정한 것을 건드리지 않고, 묶음 지우기는 되살린 것을 못 찾음)
+        std::vector<std::pair<std::string, bool>> pc, pr;
+        { std::lock_guard<std::mutex> g(cfMu_); pc.swap(pathConfirm_); pr.swap(pathRestore_); }
+        int nc = 0, nr = 0;
+        if (!pc.empty() || !pr.empty()) {
+            std::map<std::string, Item*> idx;
+            for (auto& it : items) if (it.a == DelL || it.a == DelR) idx[it.p] = &it;
+            for (auto& [p, onPC] : pc) {
+                auto f = idx.find(p);
+                if (f == idx.end() || f->second->a != (onPC ? DelR : DelL)) continue;
+                if (onPC) allowDelR_.insert(p); else allowDel_.insert(p);
+                nc++;
+            }
+            for (auto& [p0, onPC] : pr) {
+                // 그 파일과, 함께 사라진 위 폴더들 (폴더가 지워지면 파일을 되살릴 자리가 없음)
+                for (std::string p = p0; !p.empty(); p = Parent(p)) {
+                    auto f = idx.find(p);
+                    if (f == idx.end()) { if (p == p0) continue; else break; }
+                    Item& it = *f->second;
+                    if (it.a != (onPC ? DelR : DelL)) continue;
+                    allowDel_.erase(p); allowDelR_.erase(p);
+                    base_.erase(p); dirty_ = true; if (p == p0) nr++;
+                    if (it.a == DelR) { auto ri = remote_.find(p); it.a = (ri != remote_.end() && ri->second.d) ? MkL : Down; }
+                    else { auto li = local_.find(p); it.a = (li != local_.end() && li->second.d) ? MkR : Up; }
+                }
+            }
+        }
+        if (nc) Event("✔ 지우기 확인", cfg_.name, std::to_string(nc) + "개 — 하나씩 고른 것을 반대쪽에서도 지움");
+        if (nr) Event("↺ 되살림", cfg_.name, std::to_string(nr) + "개 — 하나씩 고른 것을 사라진 쪽에 다시 만듦");
+    }
     {   // 묶음별 [지우기]·[되살리기]: 그 폴더의 그 방향 항목만 (HeldDir 를 셀 때와 같은 기준으로 묶음)
         std::vector<std::pair<std::string, bool>> gc, gr;
         { std::lock_guard<std::mutex> g(cfMu_); gc.swap(grpConfirm_); gr.swap(grpRestore_); }
@@ -1388,6 +1418,7 @@ bool Engine::RunPass() {
                     std::wstring s(buf, n); if (s.rfind(L"\\\\?\\", 0) == 0) s.erase(0, 4);
                     return s;
                 };
+                std::vector<HeldItem> hitems;
                 for (auto& it : items) {
                     bool r = it.a == DelR;
                     if (!heldItem(it)) continue;
@@ -1397,6 +1428,9 @@ bool Engine::RunPass() {
                     auto bi = base_.find(it.p);
                     if (bi == base_.end() || bi->second.d) continue;   // 폴더는 셈에서 뺌
                     h->files++; h->bytes += bi->second.rs ? bi->second.rs : bi->second.ls;
+                    HeldItem hi; hi.p = it.p; hi.grp = h->rel; hi.lostOnPC = r; hi.size = bi->second.rs ? bi->second.rs : bi->second.ls;
+                    hi.mtime = bi->second.rm ? bi->second.rm : bi->second.lm;
+                    int mv0 = h->moved, mo0 = h->movedOut, ib0 = h->inBin, bp0 = h->byPc, nb0 = h->nasBin;
                     if (h->samples.size() < 3) h->samples.push_back(Leaf(it.p));
                     if (r) {
                         bool hit = false;
@@ -1442,8 +1476,12 @@ bool Engine::RunPass() {
                             else if (y.k == 'r') { h->nasBin++; h->nasBinAtMs = std::max(h->nasBinAtMs, y.t); }
                         }
                     }
+                    hi.why = h->moved > mv0 ? 'm' : h->movedOut > mo0 ? 'o' : h->inBin > ib0 ? 'b' : h->byPc > bp0 ? 'p' : h->nasBin > nb0 ? 'r' : 'u';
+                    if (hi.why == 'm') h->movedBytes += hi.size;
+                    if (hitems.size() < 200000) hitems.push_back(std::move(hi));
                 }
                 if (volH != INVALID_HANDLE_VALUE) CloseHandle(volH);
+                { std::lock_guard<std::mutex> g(cfMu_); heldItems_.swap(hitems); }
             }
             std::lock_guard<std::mutex> g(cfMu_);
             heldGroups_ = (int)v.size();
@@ -1478,7 +1516,7 @@ bool Engine::RunPass() {
             fclose(fp);
         }
     }
-    if (stats.heldDeletes == 0 && lastHeld_ > 0) { std::lock_guard<std::mutex> g(cfMu_); heldDirs_.clear(); heldGroups_ = 0; heldSince_ = 0; }
+    if (stats.heldDeletes == 0 && lastHeld_ > 0) { std::lock_guard<std::mutex> g(cfMu_); heldDirs_.clear(); heldItems_.clear(); heldGroups_ = 0; heldSince_ = 0; }
     lastHeld_ = stats.heldDeletes;
 
     stats.pending = (int)items.size();

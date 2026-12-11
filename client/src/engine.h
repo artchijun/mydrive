@@ -151,7 +151,18 @@ public:
         int byPc = 0; std::string pcName, pcAct; int64_t pcAtMs = 0;   // NAS에서 사라짐: Mydrive 를 쓰는 다른 기기가 지우거나 옮김 (서버 기록)
         int nasBin = 0; int64_t nasBinAtMs = 0;       // NAS에서 사라짐: 공유 폴더 #recycle 에 있음 (DSM·SMB 로 직접 지움)
         std::vector<std::string> samples;             // 파일 이름 몇 개
+        int64_t movedBytes = 0;                       // 그중 옮겨진 것의 크기 (원인 모름 묶음 안의 옮긴 것을 따로 셈)
     };
+    // 보류된 파일 하나 (화면에서 파일마다 고르기). why: 'b' 휴지통 'm' 옮김(다른 작업) 'o' 동기화 밖으로 옮김 'p' 다른 기기 'r' NAS #recycle 'u' 모름
+    struct HeldItem { std::string p, grp; bool lostOnPC = false; int64_t size = 0, mtime = 0; char why = 'u'; };
+    std::vector<HeldItem> HeldItems(const std::string& grp, bool lostOnPC) {
+        std::lock_guard<std::mutex> g(cfMu_); std::vector<HeldItem> v;
+        for (auto& h : heldItems_) if (h.lostOnPC == lostOnPC && h.grp == grp) v.push_back(h);
+        return v;
+    }
+    // 파일 하나씩 정하기 (묶음 선택의 예외): 지우기 / 되살리기 (되살리면 사라진 위 폴더도 함께)
+    void ConfirmPaths(const std::vector<std::pair<std::string, bool>>& v) { { std::lock_guard<std::mutex> g(cfMu_); pathConfirm_.insert(pathConfirm_.end(), v.begin(), v.end()); } runNow_ = true; Kick(); }
+    void RestorePaths(const std::vector<std::pair<std::string, bool>>& v) { { std::lock_guard<std::mutex> g(cfMu_); pathRestore_.insert(pathRestore_.end(), v.begin(), v.end()); } runNow_ = true; Kick(); }
     // 묶음 하나만 정하기: 그 폴더(rel)의 'PC에서 사라짐'(lostOnPC) 또는 'NAS에서 사라짐' 항목만 지우거나 되살림
     void ConfirmDir(const std::string& rel, bool lostOnPC) { { std::lock_guard<std::mutex> g(cfMu_); grpConfirm_.push_back({rel, lostOnPC}); } runNow_ = true; Kick(); }
     void RestoreDir(const std::string& rel, bool lostOnPC) { { std::lock_guard<std::mutex> g(cfMu_); grpRestore_.push_back({rel, lostOnPC}); } runNow_ = true; Kick(); }
@@ -239,7 +250,8 @@ private:
     std::atomic<bool> confirmMoved_{false};
     std::set<std::string> allowDel_;   // [옮긴 것으로 처리]로 보류를 푼 항목 (mu_ 로 보호)
     std::set<std::string> allowDelR_;  // 묶음별 [지우기]로 보류를 푼 'PC에서 사라짐' 항목 (NAS 에서도 지움)
-    std::vector<std::pair<std::string, bool>> grpConfirm_, grpRestore_;   // 묶음별 [지우기]·[되살리기] 요청 (cfMu_)
+    std::vector<std::pair<std::string, bool>> grpConfirm_, grpRestore_, pathConfirm_, pathRestore_;
+    std::vector<HeldItem> heldItems_;   // 보류된 파일 (묶음 rel·방향과 함께, cfMu_)   // 묶음별 [지우기]·[되살리기] 요청 (cfMu_)
     bool stickyL_ = false, stickyR_ = false;   // 한 번 보류되면 그 방향은 모두 정할 때까지 계속 보류 (일부를 되살려 한도 아래로 내려가도 나머지가 저절로 지워지지 않게)
     struct Why { char k = 0; std::string pc, act, to; int64_t t = 0; };   // NAS에서 사라진 까닭 (서버 /v1/whydel): 'p' 다른 기기 'm' 옮김 'r' #recycle 'u' 모름
     std::map<std::string, Why> why_;
