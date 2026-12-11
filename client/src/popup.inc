@@ -787,7 +787,7 @@ static void HeldCards(const Overall& o, HeldCard c[3]) {
 // ---------- 묶음 줄: ▸ 폴더 · 개수 · 크기 · 사라진 쪽 + [모두 ✕ / 모두 ↺ / 30↺ 2✕]. ▸ 를 누르면 파일마다 고름 ----------
 static const float kRowH = 34.f;       // 묶음 줄 (두 줄: 이름·개수 / 근거·예시)
 static const float kFileH = 18.f;      // 펼친 파일 줄
-static const int kFilesPage = 8;       // 한 번에 보이는 파일 수 (◂ ▸ 로 넘김)
+static int kFilesPage = 8;             // 한 번에 보이는 파일 수 (◂ ▸ 로 넘김) — 창에 남은 자리만큼 3~8개
 static std::wstring HeldLineKey(const Overall& o, int k) { auto& [ci, d] = o.heldDirs[k]; return std::to_wstring(ci) + L"|" + W(d.rel) + (d.lostOnPC ? L"|pc" : L"|nas"); }
 static bool HeldOwns(const HeldCard& c, int k) { return std::find(c.dirs.begin(), c.dirs.end(), k) != c.dirs.end(); }
 // 이 카드의 이 묶음을 지우나 (줄에서 따로 고른 것이 없으면 카드의 선택). 원인 모름 묶음 안의 옮긴 것(그 카드가 소유하지 않는 줄)은 카드를 따름
@@ -952,6 +952,7 @@ static void DrawHeld(Rect r, const Overall& o) {
             g_cv.AddHit(r2, idD, g_heldDirAbs[k] + L"\n" + [&] { Color vc; return HeldVerdict(d, &vc); }() + L"\n누르면 탐색기에서 이 자리를 보여 줍니다", false);
             ly += kRowH;
             if (open) {   // 펼친 파일: 한 쪽에 8개, ◂ ▸ 로 넘김
+                if (g_heldFilesN > 0 && g_heldPage * kFilesPage >= g_heldFilesN) g_heldPage = (g_heldFilesN - 1) / kFilesPage;
                 int first = g_heldPage * kFilesPage, last = std::min(g_heldFilesN, first + kFilesPage);
                 Rect box{ci2.l + 10, ly - 2, ci2.r, ly + std::max(1, last - first) * kFileH + 22};
                 g_cv.Fill(box, Hex(0x40000000), 6);
@@ -978,8 +979,8 @@ static void DrawHeld(Rect r, const Overall& o) {
                 // ◂ 9–16 / 3737 ▸
                 Rect pr{box.l + 6, fy + 1, box.r - 6, fy + 19};
                 g_cv.Text(Fmt(L"%d–%d / %d", g_heldFilesN ? first + 1 : 0, last, g_heldFilesN), pr, col::Muted(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-                if (g_heldPage > 0) { Rect pb{pr.l, pr.t, pr.l + 70, pr.b}; g_cv.Text(L"◂ 이전", pb, g_cv.hover == H_HPAGE ? col::Text() : Hex(0xFF8AB4FF), {10.5f}); g_cv.AddHit(pb, H_HPAGE, L"이전 8개"); }
-                if (last < g_heldFilesN) { Rect nb{pr.r - 70, pr.t, pr.r, pr.b}; g_cv.Text(L"다음 ▸", nb, g_cv.hover == H_HPAGE + 1 ? col::Text() : Hex(0xFF8AB4FF), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right}); g_cv.AddHit(nb, H_HPAGE + 1, L"다음 8개"); }
+                if (g_heldPage > 0) { Rect pb{pr.l, pr.t, pr.l + 70, pr.b}; g_cv.Text(L"◂ 이전", pb, g_cv.hover == H_HPAGE ? col::Text() : Hex(0xFF8AB4FF), {10.5f}); g_cv.AddHit(pb, H_HPAGE, L"이전"); }
+                if (last < g_heldFilesN) { Rect nb{pr.r - 70, pr.t, pr.r, pr.b}; g_cv.Text(L"다음 ▸", nb, g_cv.hover == H_HPAGE + 1 ? col::Text() : Hex(0xFF8AB4FF), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right}); g_cv.AddHit(nb, H_HPAGE + 1, L"다음"); }
                 ly = box.b + 4;
             }
         }
@@ -1180,6 +1181,12 @@ static void DrawNowTab(Rect r, const Overall& o) {
     if (o.held == 0) { float nh = NowHeight(o); DrawNow({r.l, y, r.r, y + nh}, o); y += nh + 10; }
     if (o.held > 0) {
         Overall oh = o;   // 창에 들어가는 만큼만 묶음을 보여 줌 (나머지는 [목록 보기])
+        {   // 펼친 파일 목록은 남는 자리만큼 (묶음이 밀려나지 않게)
+            std::wstring keep = g_heldOpen; g_heldOpen.clear();
+            float spare = r.b - y - 8 - HeldHeight(oh) - 26;
+            g_heldOpen = keep;
+            kFilesPage = std::clamp((int)(spare / kFileH), 3, 8);
+        }
         // 삭제 확인 중에는 '최근 작업' 칸보다 묶음을 먼저 다 보여 줌 (줄마다 고르므로 숨기면 못 고름)
         while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 8) oh.heldDirs.pop_back();
         float hh = HeldHeight(oh); DrawHeld({r.l, y, r.r, y + hh}, oh); y += hh + 10;
