@@ -440,6 +440,24 @@ struct WebDrive::Impl {
                 RegSetValueExW(k, nullptr, 0, REG_SZ, (const BYTE*)v.c_str(), (DWORD)((v.size() + 1) * sizeof(wchar_t)));
                 RegCloseKey(k);
             }
+            // 이 PC 의 탐색기는 위(HKCU)를 무시하고 HKLM 의 DriveIcons 만 봄 (Z790 에서 확인)
+            // → 다르면 관리자 승인을 한 번 받아 씀. 거절하면 이 문자는 다시 묻지 않음
+            wchar_t L = (wchar_t)towupper(c.mount[0]);
+            std::wstring lm = std::wstring(L"SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Explorer\\DriveIcons\\") + L + L"\\DefaultIcon";
+            wchar_t cur[MAX_PATH * 2] = L""; DWORD cb = sizeof cur;
+            bool same = RegGetValueW(HKEY_LOCAL_MACHINE, lm.c_str(), nullptr, RRF_RT_REG_SZ, nullptr, cur, &cb) == ERROR_SUCCESS && _wcsicmp(cur, v.c_str()) == 0;
+            std::wstring asked = L"Software\\Mydrive\\DriveIconAsked";
+            std::wstring name = std::wstring(1, L) + L"=" + v;
+            DWORD one = 0, cb2 = sizeof one;
+            bool askedBefore = RegGetValueW(HKEY_CURRENT_USER, asked.c_str(), name.c_str(), RRF_RT_REG_DWORD, nullptr, &one, &cb2) == ERROR_SUCCESS;
+            if (!same && !askedBefore) {
+                HKEY a; if (RegCreateKeyExW(HKEY_CURRENT_USER, asked.c_str(), 0, nullptr, 0, KEY_SET_VALUE, nullptr, &a, nullptr) == ERROR_SUCCESS) {
+                    one = 1; RegSetValueExW(a, name.c_str(), 0, REG_DWORD, (const BYTE*)&one, sizeof one); RegCloseKey(a);
+                }
+                std::wstring args = L"add \"HKLM\\" + lm + L"\" /ve /d \"" + v + L"\" /f";
+                SHELLEXECUTEINFOW se{sizeof se}; se.fMask = SEE_MASK_NOCLOSEPROCESS; se.lpVerb = L"runas"; se.lpFile = L"reg.exe"; se.lpParameters = args.c_str(); se.nShow = SW_HIDE;
+                if (ShellExecuteExW(&se) && se.hProcess) { WaitForSingleObject(se.hProcess, 120000); CloseHandle(se.hProcess); }
+            }
         } else RegDeleteTreeW(HKEY_CURRENT_USER, key.c_str());
         SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     }
