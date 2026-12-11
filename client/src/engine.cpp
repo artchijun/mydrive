@@ -2180,29 +2180,42 @@ void Engine::CloudStart() {
 }
 void Engine::CloudStop() { cloud::Disconnect(cc_); }
 
-void Engine::PinAsked(const std::wstring& abs) {
+void Engine::PinAsked(const std::wstring& abs, bool keep) {
     if (FILE* fp = _wfopen(PinPendingFile(cfg_.stateDir).c_str(), L"wb")) { fputs("1", fp); fclose(fp); }
     if (!abs.empty() && cloudOn_) {
         std::wstring p = abs.compare(0, 4, L"\\\\?\\") == 0 ? abs : L"\\\\?\\" + abs;
-        { std::lock_guard<std::mutex> g(pinMu_); if (std::find(pinQ_.begin(), pinQ_.end(), p) == pinQ_.end() && pinQ_.size() < 200) pinQ_.push_back(p); }
+        {
+            std::lock_guard<std::mutex> g(pinMu_);
+            bool have = false; for (auto& q : pinQ_) if (q.first == p && q.second == keep) have = true;
+            if (!have && pinQ_.size() < 200) pinQ_.push_back({p, keep});
+        }
         pinCv_.notify_one();
     }
     RunNow();
 }
-// '항상 유지' 바로 받기 (동기화 차례와 따로): 받은 폴더 아래에서 PINNED 인데 아직 온라인 전용인 파일을 모아 8개씩 함께 받음.
-//   받는 일은 열 때 받기(CloudFetch)와 같은 길. 받기만 하므로 안전 (비우기는 맞춰진 것만 골라야 해서 동기화 차례에서)
+// '항상 유지'·'공간 확보' 바로 처리 (동기화 차례와 따로 — 긴 차례가 도는 중이어도 기다리지 않음)
+//   항상 유지: 폴더 아래에서 PINNED 인데 아직 온라인 전용인 파일을 8개씩 함께 받음 (열 때 받기와 같은 길)
+//   공간 확보: UNPINNED 인데 내용이 있는 파일을 비움. 단 NAS 에도 있고 지난번 맞춘 그대로인 것만 (차례의 판단과 같음),
+//             동기화에서 빼는 파일(.tmp·제외 폴더 등)은 NAS 에 없으므로 절대 비우지 않음.
+//             올리지 않은 수정이 있으면 Windows 가 '맞춰짐 아님'으로 보고 비우기를 거절함
 void Engine::PinMain() {
+    const DWORD kPinned = 0x00080000, kUnpinned = 0x00100000, kOnline = 0x00400000;
+    std::wstring root = Abs(cfg_.localRoot, "");
+    while (!root.empty() && root.back() == L'\\') root.pop_back();
     for (;;) {
-        std::wstring dir;
+        std::pair<std::wstring, bool> job;
         {
             std::unique_lock<std::mutex> lk(pinMu_);
             pinCv_.wait(lk, [&] { return stop_ || !pinQ_.empty(); });
             if (stop_) return;
-            dir = pinQ_.front(); pinQ_.pop_front();
+            job = pinQ_.front(); pinQ_.pop_front();
         }
-        const DWORD kPinned = 0x00080000, kOnline = 0x00400000;
+        const std::wstring& dir = job.first; bool keep = job.second;
+        auto want = [&](DWORD a) {
+            if (a & FILE_ATTRIBUTE_DIRECTORY) return false;
+            return keep ? ((a & kPinned) && (a & kOnline)) : ((a & kUnpinned) && !(a & kOnline) && (a & FILE_ATTRIBUTE_REPARSE_POINT));
+        };
         std::vector<std::wstring> files;
-        auto want = [&](DWORD a) { return !(a & FILE_ATTRIBUTE_DIRECTORY) && (a & kPinned) && (a & kOnline); };
         DWORD a0 = GetFileAttributesW(dir.c_str());
         if (a0 == INVALID_FILE_ATTRIBUTES) continue;
         if (!(a0 & FILE_ATTRIBUTE_DIRECTORY)) { if (want(a0)) files.push_back(dir); }
@@ -2222,16 +2235,41 @@ void Engine::PinMain() {
                 FindClose(f);
             }
         }
+        if (!keep) {   // 비우기: 맞춰진 것만 남김
+            std::vector<std::wstring> ok;
+            for (auto& a : files) {
+                if (a.size() <= root.size() + 1 || _wcsnicmp(a.c_str(), root.c_str(), root.size()) != 0) continue;
+                std::string rel = U(a.substr(root.size() + 1)); for (auto& c : rel) if (c == '\\') c = '/';
+                size_t sl = rel.find_last_of('/');
+                if (SkipLocalName(W(sl == std::string::npos ? rel : rel.substr(sl + 1))) || SkipRemoteAnc(rel)) continue;
+                std::lock_guard<std::recursive_mutex> g(mu_);
+                auto bi = base_.find(rel); auto ri = remote_.find(rel); auto li = local_.find(rel);
+                if (bi == base_.end() || ri == remote_.end() || li == local_.end() || bi->second.d || ri->second.d) continue;
+                if (Excluded(rel, false, li->second.s)) continue;
+                LocalE now; if (!StatLocal(rel, now)) continue;
+                if (now.s != bi->second.ls || now.m != bi->second.lm) continue;   // 지난번 맞춘 뒤 PC 에서 바뀜 (아직 안 올림)
+                ok.push_back(a);
+            }
+            files.swap(ok);
+        }
         if (files.empty() || stop_) continue;
-        LOG("[%s] '항상 유지' 바로 받기: %zu개 (8개씩 함께)", cfg_.name.c_str(), files.size());
+        LOG("[%s] %s 바로 처리: %zu개 (8개씩 함께)", cfg_.name.c_str(), keep ? "'항상 유지'" : "'공간 확보'", files.size());
         std::atomic<size_t> next{0};
-        auto work = [&] { for (size_t k; !stop_ && !Paused() && (k = next++) < files.size();) cloud::Hydrate(files[k]); };
+        auto work = [&] {
+            for (size_t k; !stop_ && !Paused() && (k = next++) < files.size();) {
+                if (keep) cloud::Hydrate(files[k]);
+                else if (cloud::Dehydrate(files[k])) {
+                    std::string rel = U(files[k].substr(root.size() + 1)); for (auto& c : rel) if (c == '\\') c = '/';
+                    Event("☁ 공간 확보", rel);
+                }
+            }
+        };
         int n = (int)std::min<size_t>(8, files.size());
         std::vector<std::thread> th;
         for (int t = 1; t < n; t++) th.emplace_back(work);
         work();
         for (auto& t : th) t.join();
-        Kick();   // 받은 것을 동기화 기록에도 반영
+        Kick();   // 받은·비운 것을 동기화 기록에도 반영
     }
 }
 void Engine::Start() {
@@ -2434,7 +2472,7 @@ void Engine::WatchMain() {
         if (got == 0) scanAll_ = true;   // 알림이 넘쳐서 무엇이 바뀌었는지 모름 → 전체를 읽음
         // 우리 임시 파일만 바뀐 것이면 무시
         bool real = got == 0;
-        bool pinAsk = false; int pinChecks = 0; std::set<std::string> pinDirs;   // 표시가 붙은 파일들의 폴더
+        bool pinAsk = false; int pinChecks = 0; std::set<std::string> pinDirs, freeDirs;   // 표시가 붙은 파일들의 폴더 (항상 유지 / 공간 확보)
         for (auto* e = (FILE_NOTIFY_INFORMATION*)buf.data(); got && e;) {
             std::wstring n(e->FileName, e->FileNameLength / sizeof(wchar_t));
             auto s = n.rfind(L'\\');
@@ -2450,7 +2488,8 @@ void Engine::WatchMain() {
                     bool online = (a & 0x00400000 /*RECALL_ON_DATA_ACCESS*/) != 0;
                     if (((a & 0x00080000 /*PINNED*/) && online) ||        // 항상 유지인데 아직 안 받음
                         ((a & 0x00100000 /*UNPINNED*/) && !online)) pinAsk = true;   // 공간 확보인데 아직 안 비움
-                    if ((a & 0x00080000) && online && pinDirs.size() < 500) pinDirs.insert(Parent(rel));   // 그 폴더를 바로 받기 통로로
+                    if ((a & 0x00080000) && online && pinDirs.size() < 500) pinDirs.insert(Parent(rel));   // 그 폴더를 바로 처리 통로로
+                    if ((a & 0x00100000) && !online && freeDirs.size() < 500) freeDirs.insert(Parent(rel));
                 }
             }
             {   // 바뀐 항목이 든 폴더를 적어 둠 (다음 훑기에서 이 폴더만 다시 읽음)
@@ -2466,10 +2505,12 @@ void Engine::WatchMain() {
             if (!e->NextEntryOffset) break;
             e = (FILE_NOTIFY_INFORMATION*)((char*)e + e->NextEntryOffset);
         }
-        if (!pinDirs.empty()) {   // 가장 위 폴더만 (아래 폴더는 그 안에서 함께 훑음) — 실시간 연결도: 긴 차례가 도는 중이면 그 뒤까지 기다렸음
+        // 가장 위 폴더만 (아래 폴더는 그 안에서 함께 훑음) — 실시간 연결도: 긴 차례가 도는 중이면 그 뒤까지 기다렸음
+        for (int pass = 0; pass < 2; pass++) {
+            auto& ds = pass == 0 ? pinDirs : freeDirs;
             std::vector<std::string> top;
-            for (auto& d : pinDirs) if (top.empty() || !(d == top.back() || Under(d, top.back()))) top.push_back(d);   // set 은 이름순이라 위 폴더가 먼저
-            for (size_t k = 0; k < top.size() && k < 20; k++) PinAsked(Abs(cfg_.localRoot, top[k]));
+            for (auto& d : ds) if (top.empty() || !(d == top.back() || Under(d, top.back()))) top.push_back(d);   // set 은 이름순이라 위 폴더가 먼저
+            for (size_t k = 0; k < top.size() && k < 20; k++) PinAsked(Abs(cfg_.localRoot, top[k]), pass == 0);
         }
         if (pinAsk && (cfg_.everyHours != 0 || cfg_.dailyAt >= 0) && !runNow_) { PinAsked(); LOG("[%s] '항상 유지'/'공간 확보'를 누름 → 정한 때를 기다리지 않고 바로 처리", cfg_.name.c_str()); }
         if (real) SetEvent(wake_);

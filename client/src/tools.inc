@@ -388,7 +388,7 @@ static void ShellCmd(const std::wstring& cmd, const std::wstring& path) {
           if (!keep && SkipLocalName(leaf)) { TrayBalloon(L"공간 확보", leaf + L"\n동기화에서 뺀 파일이라 NAS에 없습니다. 비우면 내용이 사라지므로 하지 않았습니다.", NIIF_WARNING); return; } }
         if (!cloud::SetKeep(path, keep))
             TrayBalloon(keep ? L"항상 이 장치에 유지" : L"공간 확보", ShowRel(cp.conn, cp.rel) + L"\n바꾸지 못했습니다 (파일이 열려 있거나 아직 맞추는 중).", NIIF_WARNING);
-        if (e) e->PinAsked(keep ? path : std::wstring());   // 사용자가 직접 시킨 일: '정한 때에' 연결이라도 때를 기다리지 않고 바로 받기·비우기 (Kick 만으로는 21시 같은 다음 때까지 기다렸음)
+        if (e) e->PinAsked(path, keep);   // 사용자가 직접 시킨 일: '정한 때에' 연결이라도 때를 기다리지 않고 바로 받기·비우기 (Kick 만으로는 21시 같은 다음 때까지 기다렸음)
         return;
     }
     if (cmd == L"toggle-skip") {

@@ -110,7 +110,7 @@ public:
     void RunNow() { runNow_ = true; SetEvent(wake_); }
     // '항상 유지'·'공간 확보'를 누름: 바로 한 번 돌고, 다 받을(비울) 때까지 상태 폴더에 적어 둠 → 앱을 다시 켜도 이어서 (정한 때를 기다리지 않음)
     //   abs 를 주면(오른쪽 클릭·Myplorer) 그 폴더의 '항상 유지' 받기를 동기화 차례와 따로 바로 시작 (긴 차례가 도는 중이어도 기다리지 않음)
-    void PinAsked(const std::wstring& abs = L"");
+    void PinAsked(const std::wstring& abs = L"", bool keep = true);
     int64_t LastPassMs() const { return lastPassMs_; }   // 'N시간마다'·'원할 때만': 마지막으로 맞추기 시작한 때 (1970년부터 ms, 0 = 아직)
     int64_t NextPassMs() const;   // 다음에 맞출 때 (1970년부터 ms, 0 = 정해진 때 없음: 실시간·원할 때만)
     // 조건(PC·드라이브 유휴)을 기다리는 중: 0 아님 · 1 PC 를 쓰는 중 · 2 드라이브가 바쁨
@@ -239,11 +239,11 @@ private:
     void BigWorker();
     bool RunJob(const Job& j);
     std::thread loop_, pollThread_, watchThread_;
-    // '항상 유지' 바로 받기: 동기화 차례와 따로 도는 통로 (폴더를 받아 그 안의 아직 안 받은 파일을 8개씩 함께 받음)
+    // '항상 유지'·'공간 확보' 바로 처리: 동기화 차례와 따로 도는 통로 (폴더를 받아 그 안을 8개씩 함께 받거나 비움)
     std::thread pinThread_;
     std::mutex pinMu_;
     std::condition_variable pinCv_;
-    std::deque<std::wstring> pinQ_;
+    std::deque<std::pair<std::wstring, bool>> pinQ_;   // (폴더·파일, 항상 유지=true / 공간 확보=false)
     void PinMain();
     HANDLE watchDir_ = INVALID_HANDLE_VALUE;
     bool dirty_ = false; uint64_t lastSave_ = 0, rkAt_ = 0, prof_[4] = {};   // prof_: 한 번 맞추기 단계별 걸린 시간(ms)
