@@ -1204,7 +1204,7 @@ static const wchar_t* CloudName(const std::string& t) { return t == "drive" ? L"
 static Color CloudColor(const std::string& t) { return t == "drive" ? Hex(0xFF34A853) : Hex(0xFF2B88D8); }
 struct CloudDone { std::string type, remote, err; wchar_t letter; bool ok; };
 // 고른 문자로: 브라우저 로그인 (rclone config create) → 끝나면 WM_APP_CLOUD
-static void CloudLogin(const std::string& type, wchar_t letter) {
+static void CloudLogin(std::string type, wchar_t letter) {   // 값으로 받음: 팝업은 g_cloudPick 을 넘기는데 아래에서 그걸 비움
     std::string base = type == "drive" ? "gdrive" : "onedrive", remote = base;
     for (int k = 2;; k++) {
         bool used = false;
