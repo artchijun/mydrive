@@ -779,7 +779,7 @@ static void HeldCards(const Overall& o, HeldCard c[3]) {
         }
     }
 }
-static const float kHeldLineH = 26.f;   // 줄마다 [지움|되살림] 을 두므로 넉넉히 (묶음은 많아야 5개라 줄이지 않고 다 보임)
+static const float kHeldLineH = 23.f;   // 줄마다 [지움|되살림] 을 두므로 넉넉히 (묶음은 많아야 5개라 줄이지 않고 다 보임)
 static float HeldCardH(const HeldCard& c) { return 44.f + kHeldLineH * (float)c.lines.size(); }
 static std::wstring HeldLineKey(const Overall& o, int k) { auto& [ci, d] = o.heldDirs[k]; return std::to_wstring(ci) + L"|" + W(d.rel) + (d.lostOnPC ? L"|pc" : L"|nas"); }
 static bool HeldOwns(const HeldCard& c, int k) { return std::find(c.dirs.begin(), c.dirs.end(), k) != c.dirs.end(); }
@@ -1078,11 +1078,13 @@ static void DrawNowTab(Rect r, const Overall& o) {
     if (o.held == 0) { float nh = NowHeight(o); DrawNow({r.l, y, r.r, y + nh}, o); y += nh + 10; }
     if (o.held > 0) {
         Overall oh = o;   // 창에 들어가는 만큼만 묶음을 보여 줌 (나머지는 [목록 보기])
-        while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 40) oh.heldDirs.pop_back();
+        // 삭제 확인 중에는 '최근 작업' 칸보다 묶음을 먼저 다 보여 줌 (줄마다 고르므로 숨기면 못 고름)
+        while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 8) oh.heldDirs.pop_back();
         float hh = HeldHeight(oh); DrawHeld({r.l, y, r.r, y + hh}, oh); y += hh + 10;
     }
     RefreshStuckView(o, false);
     if (!g_stuckView.empty()) { float sh = StuckHeight(); DrawStuck({r.l, y, r.r, y + sh}); y += sh + 10; }
+    if (y + 60 > r.b) return;   // 삭제 확인 칸이 자리를 다 쓰면 '최근 작업'은 빼 둠 (기록 탭에서 볼 수 있음)
     g_cv.Text(L"최근 작업", {r.l + 2, y, r.r, y + 20}, col::Text(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
     g_cv.Text(L"두 번 눌러 열기 · 오른쪽 클릭 메뉴", {r.l, y, r.r, y + 20}, col::Muted(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
     y += 24;
