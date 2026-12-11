@@ -95,6 +95,7 @@ class MainActivity : Activity(), Transfers.Listener {
     private lateinit var bannerText: TextView
     private lateinit var bannerBtn: TextView
     private lateinit var list: ListView
+    private lateinit var pull: Pull
     private lateinit var empty: TextView
     private lateinit var fab: ImageView
     private lateinit var status: LinearLayout
@@ -410,6 +411,8 @@ class MainActivity : Activity(), Transfers.Listener {
             addView(list); addView(empty, FrameLayout.LayoutParams(-1, -2))
             addView(fab, FrameLayout.LayoutParams(ui.dp(56), ui.dp(56), Gravity.BOTTOM or Gravity.END).apply { setMargins(0, 0, ui.dp(18), ui.dp(18)) })
         }
+        // 목록 맨 위에서 아래로 당겼다 놓으면 새로 고침 (처음 화면은 저장소·모아 보기 숫자도 다시 셈)
+        pull = Pull(list, listBox, ui) { if (tab.loc.kind == "home") statsAt = 0; load() }
 
         // 아래: 상태 줄 / 선택했을 때 작업 줄 / 붙여넣기 줄 / 옮기는 중
         statusText = ui.label("", 12.5f, ui.sub).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END }
@@ -610,9 +613,9 @@ class MainActivity : Activity(), Transfers.Listener {
         if (l.kind == "home") {
             rows = homeRows(); items = emptyList(); showList()
             if (fs.canReadAll() && System.currentTimeMillis() - statsAt > 30_000) { statsAt = System.currentTimeMillis(); loadLibSums() }
-            return
+            pull.done(); return
         }
-        if (l.kind == "usage") { loadUsage(l, seq); return }
+        if (l.kind == "usage") { loadUsage(l, seq); pull.done(); return }
         // 전에 본 적 있는 곳이면 그 목록을 먼저 바로 보여 주고 뒤에서 새로 고침. 처음이면 빈 화면에 '불러오는 중'
         //   (다른 탭·폴더의 목록이 남아 보이지 않게)
         val cached = listCache[l.key()]
@@ -636,6 +639,7 @@ class MainActivity : Activity(), Transfers.Listener {
                 items = sorted
                 rows = fileRows(sorted)
                 showList(err, more)
+                pull.done()   // 당겨서 새로 고침이었으면 도는 표시를 올려 보냄
                 if (l.kind == "local" && sorted.any { it.dir }) countLater(l, seq, sorted.filter { it.dir }.take(300).map { it.path })
             }
         }
