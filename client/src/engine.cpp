@@ -2324,7 +2324,8 @@ void Engine::WatchMain() {
     watchDir_ = CreateFileW(Abs(cfg_.localRoot, "").c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (watchDir_ == INVALID_HANDLE_VALUE) return;
-    std::vector<char> buf(64 * 1024);
+    // 4 MB: 폴더에 '항상 유지'를 누르면 안의 파일 수천 개에 한꺼번에 알림이 옴. 64 KB 는 넘쳐서(무엇이 바뀌었는지 모름) 누른 것을 알아채지 못했음
+    std::vector<char> buf(4 * 1024 * 1024);
     scanAll_ = true; watchOk_ = true;   // 감시를 시작하기 전에 바뀐 것은 전체 훑기로 잡음
     while (!stop_) {
         DWORD got = 0;
@@ -2343,7 +2344,7 @@ void Engine::WatchMain() {
             if (!SkipLocalName(s == std::wstring::npos ? n : n.substr(s + 1))) real = true;
             // 탐색기·Myplorer 에서 '항상 유지'/'공간 확보'를 누름 (자리표시에 PINNED/UNPINNED 가 붙음): 사용자가 직접 시킨 일이라
             //   '정한 때에' 맞추는 연결이라도 때를 기다리지 않고 바로 받기·비우기 시작
-            if (cloudOn_ && !pinAsk && e->Action == FILE_ACTION_MODIFIED && pinChecks < 64) {
+            if (cloudOn_ && !pinAsk && e->Action == FILE_ACTION_MODIFIED && pinChecks < 2000) {   // 속성 읽기는 빠름 (2000개 ≈ 수십 ms)
                 pinChecks++;
                 std::string rel = U(n); for (auto& c : rel) if (c == '\\') c = '/';
                 DWORD a = GetFileAttributesW(Abs(cfg_.localRoot, rel).c_str());
