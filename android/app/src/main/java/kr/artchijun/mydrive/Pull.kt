@@ -58,7 +58,7 @@ class Pull(private val list: AbsListView, box: FrameLayout, private val ui: Ui, 
                     } else return false
                 }
                 val d = ((ev.y - startY) * 0.55f).coerceIn(0f, maxPull)
-                if (d <= 0f) { pulling = false; hide(); return false }   // 다시 위로 밀면 보통 스크롤로
+                if (ev.y < startY) { pulling = false; hide(); return false }   // 당기기 시작한 곳보다 위로 밀면 보통 스크롤로
                 show(d)
                 val now = d >= trigger
                 if (now && !armed) list.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
