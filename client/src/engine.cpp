@@ -2235,21 +2235,25 @@ void Engine::PinMain() {
                 FindClose(f);
             }
         }
-        if (!keep) {   // 비우기: 맞춰진 것만 남김
+        if (!keep) {   // 비우기: 맞춰진 것만 남김 (건너뛴 까닭은 기록에 남김)
+            if (files.empty()) LOG("[%s] '공간 확보': %s 아래에 비울 파일 없음 (이미 비었거나 표시가 아직 안 붙음)", cfg_.name.c_str(), U(dir).c_str());
             std::vector<std::wstring> ok;
+            int nOut = 0, nSkip = 0, nNotSynced = 0, nChanged = 0;
             for (auto& a : files) {
-                if (a.size() <= root.size() + 1 || _wcsnicmp(a.c_str(), root.c_str(), root.size()) != 0) continue;
+                if (a.size() <= root.size() + 1 || _wcsnicmp(a.c_str(), root.c_str(), root.size()) != 0) { nOut++; continue; }
                 std::string rel = U(a.substr(root.size() + 1)); for (auto& c : rel) if (c == '\\') c = '/';
                 size_t sl = rel.find_last_of('/');
-                if (SkipLocalName(W(sl == std::string::npos ? rel : rel.substr(sl + 1))) || SkipRemoteAnc(rel)) continue;
+                if (SkipLocalName(W(sl == std::string::npos ? rel : rel.substr(sl + 1))) || SkipRemoteAnc(rel)) { nSkip++; continue; }
                 std::lock_guard<std::recursive_mutex> g(mu_);
-                auto bi = base_.find(rel); auto ri = remote_.find(rel); auto li = local_.find(rel);
-                if (bi == base_.end() || ri == remote_.end() || li == local_.end() || bi->second.d || ri->second.d) continue;
-                if (Excluded(rel, false, li->second.s)) continue;
-                LocalE now; if (!StatLocal(rel, now)) continue;
-                if (now.s != bi->second.ls || now.m != bi->second.lm) continue;   // 지난번 맞춘 뒤 PC 에서 바뀜 (아직 안 올림)
+                auto bi = base_.find(rel); auto ri = remote_.find(rel);
+                if (bi == base_.end() || ri == remote_.end() || bi->second.d || ri->second.d) { nNotSynced++; continue; }
+                LocalE now; if (!StatLocal(rel, now)) { nNotSynced++; continue; }
+                if (Excluded(rel, false, now.s)) { nSkip++; continue; }
+                if (now.s != bi->second.ls || now.m != bi->second.lm) { nChanged++; continue; }   // 지난번 맞춘 뒤 PC 에서 바뀜 (아직 안 올림)
                 ok.push_back(a);
             }
+            if (ok.size() < files.size())
+                LOG("[%s] '공간 확보' 건너뜀: 연결 밖 %d · 제외 %d · 아직 안 맞춤 %d · 바뀌었는데 안 올림 %d (비울 것 %zu)", cfg_.name.c_str(), nOut, nSkip, nNotSynced, nChanged, ok.size());
             files.swap(ok);
         }
         if (files.empty() || stop_) continue;
