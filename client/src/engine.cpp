@@ -2336,10 +2336,24 @@ void Engine::WatchMain() {
         if (got == 0) scanAll_ = true;   // 알림이 넘쳐서 무엇이 바뀌었는지 모름 → 전체를 읽음
         // 우리 임시 파일만 바뀐 것이면 무시
         bool real = got == 0;
+        bool pinAsk = false; int pinChecks = 0;
         for (auto* e = (FILE_NOTIFY_INFORMATION*)buf.data(); got && e;) {
             std::wstring n(e->FileName, e->FileNameLength / sizeof(wchar_t));
             auto s = n.rfind(L'\\');
             if (!SkipLocalName(s == std::wstring::npos ? n : n.substr(s + 1))) real = true;
+            // 탐색기·Myplorer 에서 '항상 유지'/'공간 확보'를 누름 (자리표시에 PINNED/UNPINNED 가 붙음): 사용자가 직접 시킨 일이라
+            //   '정한 때에' 맞추는 연결이라도 때를 기다리지 않고 바로 받기·비우기 시작
+            if (cloudOn_ && !pinAsk && e->Action == FILE_ACTION_MODIFIED && pinChecks < 64) {
+                pinChecks++;
+                std::string rel = U(n); for (auto& c : rel) if (c == '\\') c = '/';
+                DWORD a = GetFileAttributesW(Abs(cfg_.localRoot, rel).c_str());
+                // 파일만 봄: 폴더에 누르면 안의 파일마다 같은 표시가 붙음. 폴더 자체는 '항상 유지'로 남아 있어 안에서 무엇이 바뀔 때마다 걸림
+                if (a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY)) {
+                    bool online = (a & 0x00400000 /*RECALL_ON_DATA_ACCESS*/) != 0;
+                    if (((a & 0x00080000 /*PINNED*/) && online) ||        // 항상 유지인데 아직 안 받음
+                        ((a & 0x00100000 /*UNPINNED*/) && !online)) pinAsk = true;   // 공간 확보인데 아직 안 비움
+                }
+            }
             {   // 바뀐 항목이 든 폴더를 적어 둠 (다음 훑기에서 이 폴더만 다시 읽음)
                 std::string par = s == std::wstring::npos ? std::string() : U(n.substr(0, s)); for (auto& c : par) if (c == '\\') c = '/';
                 std::lock_guard<std::mutex> g(ddMu_);
@@ -2353,6 +2367,7 @@ void Engine::WatchMain() {
             if (!e->NextEntryOffset) break;
             e = (FILE_NOTIFY_INFORMATION*)((char*)e + e->NextEntryOffset);
         }
+        if (pinAsk && (cfg_.everyHours != 0 || cfg_.dailyAt >= 0) && !runNow_) { runNow_ = true; LOG("[%s] '항상 유지'/'공간 확보'를 누름 → 정한 때를 기다리지 않고 바로 처리", cfg_.name.c_str()); }
         if (real) SetEvent(wake_);
     }
     watchOk_ = false; scanAll_ = true;
