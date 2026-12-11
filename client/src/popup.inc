@@ -1462,9 +1462,9 @@ static void DrawWebTab(Rect r) {
         g_cv.Text(nm, {cd.l + 60, cd.t + 10, cd.r - 140, cd.t + 30}, on ? col::Text() : col::Sub(), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
         std::wstring src = IsCloudConn(c) ? std::wstring(CloudName(CloudType(c))) : c.name.rfind("~phone:", 0) == 0 ? L"휴대폰 " + W(c.name.substr(7)) : L"NAS '" + W(c.name) + L"'";
         float sw2 = g_cv.TextWidth(st, {11}) + 4;
-        g_cv.Text(src + L" ↔ " + where, {cd.l + 60, cd.t + 31, cd.r - 140 - sw2 - 8 + 120, cd.t + 50}, col::Muted(), {11});
-        g_cv.Dot(cd.r - 140 + 120 - sw2 - 2 - 6, cd.t + 41, 3, sc);
-        g_cv.Text(st, {cd.r - 20 - sw2, cd.t + 31, cd.r - 20 + 0, cd.t + 50}, sc, {11});
+        g_cv.Text(src + L" ↔ " + where, {cd.l + 60, cd.t + 31, cd.r - 14 - sw2 - 18, cd.t + 50}, col::Muted(), {11});
+        g_cv.Dot(cd.r - 14 - sw2 - 8, cd.t + 41, 3, sc);
+        g_cv.Text(st, {cd.r - 14 - sw2, cd.t + 31, cd.r - 14, cd.t + 50}, sc, {11});
         // 오른쪽 위: [열기 아이콘] [빼기 아이콘] [켜기·끄기 스위치]
         Rect sw{cd.r - 58, cd.t + 9, cd.r - 14, cd.t + 31};
         bool hov = g_cv.hover == H_WEBTOG + i;
