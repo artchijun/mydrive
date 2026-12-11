@@ -1584,17 +1584,57 @@ bool Engine::RunPass() {
             any |= anyJob.load();
         }
     }
-    for (auto& it : dirs) {
-        if (stop_ || Paused()) return any;
-        auto& p = it.p;
-        switch (it.a) {
-        case MkR: any |= MkdirRemote(p); break;
-        case MkL: any |= MkdirLocal(p, remote_[p]); break;
-        case SyncBase: SetBase(p, local_[p], remote_[p]); break;
-        case DropBase: base_.erase(p); dirty_ = true; break;
-        default: break;
+    // '공간 확보'도 맨 먼저 (사용자가 직접 시킨 일)
+    if (cloudOn_) {
+        for (auto& p : dehy) {
+            if (stop_ || Paused()) return any;
+            std::wstring a = Abs(cfg_.localRoot, p);
+            if (!cloud::Dehydrate(a)) continue;   // 쓰는 중이면 다음에
+            // '공간 확보' 표시는 위 폴더가 '항상 유지'가 아닐 때만 지움 (보통 온라인 전용으로 돌아감).
+            //   '모두 받아 두기'·'항상 유지' 폴더 안이면 지우지 않고 남김 — 지우면 위 폴더의 '항상 유지'를 물려받아 곧바로 다시 통째로 받았음
+            if (cloud::IsUnpinned(local_[p].a) && ParentPin(p) != 1) cloud::ClearPin(a, false);
+            LocalE now; if (StatLocal(p, now)) { now.pin = local_[p].pin; local_[p] = now; }
+            Event("☁ 공간 확보", p, std::to_string(now.s) + " B");
+            any = true;
         }
-        stats.pending--;
+    }
+    // 폴더 만들기: 같은 깊이끼리는 서로 상관없어 통로 8개로 함께 (전에는 하나씩 — NAS 폴더 수천 개가 초당 3개꼴로 몇십 분)
+    //   위 폴더가 먼저 있어야 하므로 깊이 차례(얕은 것 먼저)는 지킴. SetBase 는 스스로 잠금
+    for (size_t i = 0; i < dirs.size();) {
+        if (stop_ || Paused()) return any;
+        size_t j = i; int dep = Depth(dirs[i].p);
+        while (j < dirs.size() && Depth(dirs[j].p) == dep) j++;
+        std::vector<std::pair<const Item*, RemoteE>> mk;   // 이 깊이에서 NAS·PC 에 만들 것 (remote_ 는 잠근 채 미리 꺼내 둠)
+        for (size_t k = i; k < j; k++) {
+            auto& it = dirs[k]; auto& p = it.p;
+            switch (it.a) {
+            case MkR: mk.push_back({&it, RemoteE{}}); break;
+            case MkL: mk.push_back({&it, remote_[p]}); break;
+            case SyncBase: SetBase(p, local_[p], remote_[p]); stats.pending--; break;
+            case DropBase: base_.erase(p); dirty_ = true; stats.pending--; break;
+            default: stats.pending--; break;
+            }
+        }
+        if (!mk.empty()) {
+            std::atomic<size_t> next{0};
+            std::atomic<bool> anyMk{false};
+            auto work = [&] {
+                for (size_t k; !stop_ && !Paused() && (k = next++) < mk.size();) {
+                    const Item& it = *mk[k].first;
+                    if (it.a == MkR ? MkdirRemote(it.p) : MkdirLocal(it.p, mk[k].second)) anyMk = true;
+                    stats.pending--;
+                }
+            };
+            L.unlock();
+            int n = (int)std::min<size_t>(8, mk.size());
+            std::vector<std::thread> th;
+            for (int t = 1; t < n; t++) th.emplace_back(work);
+            work();
+            for (auto& t : th) t.join();
+            L.lock();
+            any |= anyMk.load();
+        }
+        i = j;
     }
     // 순서: 먼저 맞출 폴더 → 작은 파일 먼저 (작은 문서가 큰 영상 뒤에 줄 서지 않게)
     auto prio = [&](const std::string& p) { for (auto& d : cfg_.priorityDirs) if (Under(p, d)) return 0; return 1; };
@@ -1712,17 +1752,6 @@ bool Engine::RunPass() {
     }
     // 탐색기 연동: 항상 유지 → 받기(큰 파일 통로) / 공간 확보 → 내용 비우기 / 보통 파일 → 자리표시로 바꾸고 '맞춰짐' 표시
     if (cloudOn_) {
-        for (auto& p : dehy) {
-            if (stop_ || Paused()) return any;
-            std::wstring a = Abs(cfg_.localRoot, p);
-            if (!cloud::Dehydrate(a)) continue;   // 쓰는 중이면 다음에
-            // '공간 확보' 표시는 위 폴더가 '항상 유지'가 아닐 때만 지움 (보통 온라인 전용으로 돌아감).
-            //   '모두 받아 두기'·'항상 유지' 폴더 안이면 지우지 않고 남김 — 지우면 위 폴더의 '항상 유지'를 물려받아 곧바로 다시 통째로 받았음
-            if (cloud::IsUnpinned(local_[p].a) && ParentPin(p) != 1) cloud::ClearPin(a, false);
-            LocalE now; if (StatLocal(p, now)) { now.pin = local_[p].pin; local_[p] = now; }
-            Event("☁ 공간 확보", p, std::to_string(now.s) + " B");
-            any = true;
-        }
         for (auto& p : autoFree) {
             if (stop_ || Paused()) return any;
             if (!cloud::Dehydrate(Abs(cfg_.localRoot, p))) continue;   // 열려 있으면 그대로 둠
@@ -2151,9 +2180,59 @@ void Engine::CloudStart() {
 }
 void Engine::CloudStop() { cloud::Disconnect(cc_); }
 
-void Engine::PinAsked() {
+void Engine::PinAsked(const std::wstring& abs) {
     if (FILE* fp = _wfopen(PinPendingFile(cfg_.stateDir).c_str(), L"wb")) { fputs("1", fp); fclose(fp); }
+    if (!abs.empty() && cloudOn_) {
+        std::wstring p = abs.compare(0, 4, L"\\\\?\\") == 0 ? abs : L"\\\\?\\" + abs;
+        { std::lock_guard<std::mutex> g(pinMu_); if (std::find(pinQ_.begin(), pinQ_.end(), p) == pinQ_.end() && pinQ_.size() < 200) pinQ_.push_back(p); }
+        pinCv_.notify_one();
+    }
     RunNow();
+}
+// '항상 유지' 바로 받기 (동기화 차례와 따로): 받은 폴더 아래에서 PINNED 인데 아직 온라인 전용인 파일을 모아 8개씩 함께 받음.
+//   받는 일은 열 때 받기(CloudFetch)와 같은 길. 받기만 하므로 안전 (비우기는 맞춰진 것만 골라야 해서 동기화 차례에서)
+void Engine::PinMain() {
+    for (;;) {
+        std::wstring dir;
+        {
+            std::unique_lock<std::mutex> lk(pinMu_);
+            pinCv_.wait(lk, [&] { return stop_ || !pinQ_.empty(); });
+            if (stop_) return;
+            dir = pinQ_.front(); pinQ_.pop_front();
+        }
+        const DWORD kPinned = 0x00080000, kOnline = 0x00400000;
+        std::vector<std::wstring> files;
+        auto want = [&](DWORD a) { return !(a & FILE_ATTRIBUTE_DIRECTORY) && (a & kPinned) && (a & kOnline); };
+        DWORD a0 = GetFileAttributesW(dir.c_str());
+        if (a0 == INVALID_FILE_ATTRIBUTES) continue;
+        if (!(a0 & FILE_ATTRIBUTE_DIRECTORY)) { if (want(a0)) files.push_back(dir); }
+        else {
+            std::vector<std::wstring> st{dir};
+            while (!st.empty() && !stop_) {
+                std::wstring d = st.back(); st.pop_back();
+                WIN32_FIND_DATAW fd;
+                HANDLE f = FindFirstFileExW((d + L"\\*").c_str(), FindExInfoBasic, &fd, FindExSearchNameMatch, nullptr, FIND_FIRST_EX_LARGE_FETCH);
+                if (f == INVALID_HANDLE_VALUE) continue;
+                do {
+                    if (!wcscmp(fd.cFileName, L".") || !wcscmp(fd.cFileName, L"..")) continue;
+                    std::wstring p = d + L"\\" + fd.cFileName;
+                    if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) { if (!((fd.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) && IsReparseTagNameSurrogate(fd.dwReserved0))) st.push_back(p); }
+                    else if (want(fd.dwFileAttributes)) files.push_back(p);
+                } while (FindNextFileW(f, &fd));
+                FindClose(f);
+            }
+        }
+        if (files.empty() || stop_) continue;
+        LOG("[%s] '항상 유지' 바로 받기: %zu개 (8개씩 함께)", cfg_.name.c_str(), files.size());
+        std::atomic<size_t> next{0};
+        auto work = [&] { for (size_t k; !stop_ && !Paused() && (k = next++) < files.size();) cloud::Hydrate(files[k]); };
+        int n = (int)std::min<size_t>(8, files.size());
+        std::vector<std::thread> th;
+        for (int t = 1; t < n; t++) th.emplace_back(work);
+        work();
+        for (auto& t : th) t.join();
+        Kick();   // 받은 것을 동기화 기록에도 반영
+    }
 }
 void Engine::Start() {
     stop_ = false;
@@ -2162,6 +2241,7 @@ void Engine::Start() {
     { std::lock_guard<std::mutex> g(g_engMu); if (std::find(g_engs.begin(), g_engs.end(), this) == g_engs.end()) g_engs.push_back(this); }
     CloudStart();
     for (int i = 0; i < 2; i++) bigWorkers_.emplace_back([this] { BigWorker(); });
+    pinThread_ = std::thread([this] { PinMain(); });
     loop_ = std::thread([this] { LoopMain(); });
     pollThread_ = std::thread([this] { PollMain(); });
     watchThread_ = std::thread([this] { WatchMain(); });
@@ -2178,7 +2258,10 @@ void Engine::Stop() {
     if (loop_.joinable()) loop_.join();
     if (pollThread_.joinable()) pollThread_.join();
     if (watchThread_.joinable()) watchThread_.join();
-    fetch_.Abort();
+    fetch_.Abort();   // 받는 중인 '항상 유지'도 여기서 끊김
+    { std::lock_guard<std::mutex> g(pinMu_); pinQ_.clear(); }
+    pinCv_.notify_all();
+    if (pinThread_.joinable()) pinThread_.join();
     if (cloudOn_) CloudStop();
     if (dirty_) Save();
     SaveOpened();
@@ -2351,14 +2434,14 @@ void Engine::WatchMain() {
         if (got == 0) scanAll_ = true;   // 알림이 넘쳐서 무엇이 바뀌었는지 모름 → 전체를 읽음
         // 우리 임시 파일만 바뀐 것이면 무시
         bool real = got == 0;
-        bool pinAsk = false; int pinChecks = 0;
+        bool pinAsk = false; int pinChecks = 0; std::set<std::string> pinDirs;   // 표시가 붙은 파일들의 폴더
         for (auto* e = (FILE_NOTIFY_INFORMATION*)buf.data(); got && e;) {
             std::wstring n(e->FileName, e->FileNameLength / sizeof(wchar_t));
             auto s = n.rfind(L'\\');
             if (!SkipLocalName(s == std::wstring::npos ? n : n.substr(s + 1))) real = true;
             // 탐색기·Myplorer 에서 '항상 유지'/'공간 확보'를 누름 (자리표시에 PINNED/UNPINNED 가 붙음): 사용자가 직접 시킨 일이라
             //   '정한 때에' 맞추는 연결이라도 때를 기다리지 않고 바로 받기·비우기 시작
-            if (cloudOn_ && !pinAsk && e->Action == FILE_ACTION_MODIFIED && pinChecks < 2000) {   // 속성 읽기는 빠름 (2000개 ≈ 수십 ms)
+            if (cloudOn_ && e->Action == FILE_ACTION_MODIFIED && pinChecks < 2000) {   // 속성 읽기는 빠름 (2000개 ≈ 수십 ms)
                 pinChecks++;
                 std::string rel = U(n); for (auto& c : rel) if (c == '\\') c = '/';
                 DWORD a = GetFileAttributesW(Abs(cfg_.localRoot, rel).c_str());
@@ -2367,6 +2450,7 @@ void Engine::WatchMain() {
                     bool online = (a & 0x00400000 /*RECALL_ON_DATA_ACCESS*/) != 0;
                     if (((a & 0x00080000 /*PINNED*/) && online) ||        // 항상 유지인데 아직 안 받음
                         ((a & 0x00100000 /*UNPINNED*/) && !online)) pinAsk = true;   // 공간 확보인데 아직 안 비움
+                    if ((a & 0x00080000) && online && pinDirs.size() < 500) pinDirs.insert(Parent(rel));   // 그 폴더를 바로 받기 통로로
                 }
             }
             {   // 바뀐 항목이 든 폴더를 적어 둠 (다음 훑기에서 이 폴더만 다시 읽음)
@@ -2381,6 +2465,11 @@ void Engine::WatchMain() {
             }
             if (!e->NextEntryOffset) break;
             e = (FILE_NOTIFY_INFORMATION*)((char*)e + e->NextEntryOffset);
+        }
+        if (!pinDirs.empty()) {   // 가장 위 폴더만 (아래 폴더는 그 안에서 함께 훑음) — 실시간 연결도: 긴 차례가 도는 중이면 그 뒤까지 기다렸음
+            std::vector<std::string> top;
+            for (auto& d : pinDirs) if (top.empty() || !(d == top.back() || Under(d, top.back()))) top.push_back(d);   // set 은 이름순이라 위 폴더가 먼저
+            for (size_t k = 0; k < top.size() && k < 20; k++) PinAsked(Abs(cfg_.localRoot, top[k]));
         }
         if (pinAsk && (cfg_.everyHours != 0 || cfg_.dailyAt >= 0) && !runNow_) { PinAsked(); LOG("[%s] '항상 유지'/'공간 확보'를 누름 → 정한 때를 기다리지 않고 바로 처리", cfg_.name.c_str()); }
         if (real) SetEvent(wake_);
