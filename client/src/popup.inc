@@ -486,7 +486,7 @@ enum Hit {
     H_HLINE = 9500,        // + 줄 (삭제 보류 카드의 줄 전부를 지움↔되살림)
     H_HEXP = 9520,         // + 줄 (▸ 파일 펼치기)
     H_HPAGE = 9540,        // +0 이전 8개, +1 다음 8개
-    H_HFILE = 9600,        // + 0..7 (펼친 파일 하나: 지움↔되살림)
+    H_HFILE = 9600,        // + 0..9 (펼친 파일 하나: 지움↔되살림)
     H_HELDMOVED = 7900,    // [옮긴 것으로 처리]
     H_HCARD = 7950,        // + 카드*2 (+0 지우기, +1 되살리기) — 원인별 카드에서 고르기
     H_HAPPLY = 7960,       // [이대로 처리]
@@ -833,7 +833,14 @@ static void HeldLoadFiles(const Overall& o, int card, int k) {
     std::sort(g_heldFiles.begin(), g_heldFiles.end(), [](auto& a, auto& b) { return a.p < b.p; });
     g_heldFilesN = (int)g_heldFiles.size();
 }
+// 한 묶음을 펼친 동안 다른 카드는 제목 줄만 (펼친 파일 목록에 자리를 줌)
+static bool HeldCardFolded(const HeldCard& c, int card, const Overall& o) {
+    if (g_heldOpen.empty()) return false;
+    for (int k : c.lineDir) if (g_heldOpen == HeldLineKey(o, k) + L"#" + std::to_wstring(card)) return false;
+    return true;
+}
 static float HeldCardH(const HeldCard& c, int card, const Overall& o) {
+    if (HeldCardFolded(c, card, o)) return 31.f;
     float h = 31.f + kRowH * (float)c.lineDir.size();
     for (int k : c.lineDir) if (g_heldOpen == HeldLineKey(o, k) + L"#" + std::to_wstring(card))
         h += std::min<int>(kFilesPage, std::max(1, g_heldFilesN - g_heldPage * kFilesPage)) * kFileH + 26.f;
@@ -913,6 +920,7 @@ static void DrawHeld(Rect r, const Overall& o) {
         g_cv.AddHit(rDel, idDel, L"이 카드 전부를 반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle). 줄·파일마다 고른 것은 지웁니다.\n처리는 맨 아래 [이대로 처리]");
         g_cv.AddHit(rRes, idRes, L"이 카드 전부를 사라진 쪽에 다시 만듭니다. 줄·파일마다 고른 것은 지웁니다.\n처리는 맨 아래 [이대로 처리]");
         float ly = ci2.t + 25;
+        if (HeldCardFolded(c[i], i, o)) { y += HeldCardH(c[i], i, o) + 5; continue; }   // 접힌 카드: 제목 줄만
         for (int k : c[i].lineDir) {
             auto& [ci, d] = o.heldDirs[k];
             std::wstring lk = HeldLineKey(o, k) + L"#" + std::to_wstring(i);
@@ -1182,10 +1190,9 @@ static void DrawNowTab(Rect r, const Overall& o) {
     if (o.held > 0) {
         Overall oh = o;   // 창에 들어가는 만큼만 묶음을 보여 줌 (나머지는 [목록 보기])
         {   // 펼친 파일 목록은 남는 자리만큼 (묶음이 밀려나지 않게)
-            std::wstring keep = g_heldOpen; g_heldOpen.clear();
-            float spare = r.b - y - 8 - HeldHeight(oh) - 26;
-            g_heldOpen = keep;
-            kFilesPage = std::clamp((int)(spare / kFileH), 3, 8);
+            kFilesPage = 0;
+            float spare = r.b - y - 8 - HeldHeight(oh);
+            kFilesPage = std::clamp((int)(spare / kFileH), 3, 10);
         }
         // 삭제 확인 중에는 '최근 작업' 칸보다 묶음을 먼저 다 보여 줌 (줄마다 고르므로 숨기면 못 고름)
         while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 8) oh.heldDirs.pop_back();
