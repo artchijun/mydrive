@@ -32,11 +32,27 @@ import java.util.concurrent.atomic.AtomicInteger
  *   1) 사진마다 찍은 곳(사진 안의 GPS)과 때를 읽어 둠 (한 번 읽은 것은 적어 두고 다시 읽지 않음)
  *   2) 카메라 폴더의 사진을 내 폴더(DCIM·Pictures 아래)의 사진과 견주어 묶음마다 제안을 만듦. 위치가 없거나 맞는 곳이 없으면 그대로 둠
  *   3) 제안은 내가 [옮기기]를 눌러야 옮김. 옮긴 것은 모두 적어 둠 → 언제든 제자리로. 파일을 다른 폴더로 옮기기만 함 (복사·삭제 없음)
+ * 동영상도 사진과 똑같이 나눔 (0.5.22~): 위치는 동영상 안의 위치 정보, 없으면 앞뒤 30분 안에 찍은 사진의 위치를 따름.
  * 모든 계산은 휴대폰 안에서 (사진이 밖으로 나가지 않음). 새 폴더 이름의 장소 이름만 안드로이드 지명 찾기(인터넷)를 씀 — 안 되면 날짜만.
  * 다른 앱(카메라)이 만든 사진을 묻지 않고 옮기려면 '모든 파일 접근' 권한이 필요 (안드로이드 11 이상).
  */
 object Sort {
     const val MOVED = 0; const val UNDONE = 1; const val FAILED = 3; const val SUGGEST = 4; const val NO = 5
+
+    // ---------- 사진 + 동영상 ----------
+    /** 사진·동영상을 함께 보는 목록 (번호는 사진·동영상이 겹치지 않음) */
+    val FILES: android.net.Uri get() = MediaStore.Files.getContentUri("external")
+    /** 사진과 동영상만 */
+    const val MEDIA = "${MediaStore.Files.FileColumns.MEDIA_TYPE} IN (${MediaStore.Files.FileColumns.MEDIA_TYPE_IMAGE},${MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO})"
+    /** 사진이면 사진 목록의, 동영상이면 동영상 목록의 주소 (썸네일·옮기기에 씀) */
+    fun uriOf(id: Long, video: Boolean): android.net.Uri =
+        ContentUris.withAppendedId(if (video) MediaStore.Video.Media.EXTERNAL_CONTENT_URI else MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+    /** 번호들 가운데 동영상인 것 (읽어 둔 기록으로) */
+    fun videos(ctx: Context, ids: Collection<Long>): Set<Long> {
+        val out = HashSet<Long>()
+        try { for (part in ids.chunked(500)) db(ctx).rawQuery("SELECT id FROM geo WHERE vid=1 AND id IN (${part.joinToString(",")})", null).use { c -> while (c.moveToNext()) out += c.getLong(0) } } catch (e: Exception) { }
+        return out
+    }
 
     class Settings(private val ctx: Context) {
         private val pf = Prefs(ctx)
@@ -81,7 +97,7 @@ object Sort {
     fun allowed(): Boolean = Build.VERSION.SDK_INT >= 30 && Environment.isExternalStorageManager()
 
     // ---------- 적어 두기 ----------
-    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sort.db", null, 6) {
+    private class Db(ctx: Context) : SQLiteOpenHelper(ctx, "sort.db", null, 7) {
         override fun onCreate(d: SQLiteDatabase) {
             // 제안·결정: 사진마다 한 줄. id = 사진 번호(MediaStore). state: 0 옮김 · 1 되돌림 · 3 못 옮김 · 4 제안(기다림) · 5 아니에요(다시 제안 안 함)
             //   grp = 묶음, title = 카드 제목(폴더 이름 또는 새 폴더 이름), neu = 새 폴더, sure = 같은 때 같은 곳 근거, t0·t1 = 묶음의 처음·끝 찍은 때
@@ -89,8 +105,10 @@ object Sort {
             d.execSQL("CREATE INDEX s_st ON s(state, grp)")
             // 찍은 곳·때 (사진 파일에서 읽은 것). mt = 그때의 바뀐 때 (바뀌면 다시 읽음). 위치가 없으면 lat NULL
             d.execSQL("CREATE TABLE geo(id INTEGER PRIMARY KEY, lat REAL, lon REAL, taken INTEGER, mt INTEGER)")
-            v5(d); v6(d)
+            v5(d); v6(d); v7(d)
         }
+        // 7: 동영상 (vid 1 = 동영상, dur = 길이 ms)
+        private fun v7(d: SQLiteDatabase) { d.execSQL("ALTER TABLE geo ADD COLUMN vid INTEGER DEFAULT 0"); d.execSQL("ALTER TABLE geo ADD COLUMN dur INTEGER DEFAULT 0") }
         // 6: 자세한 곳 이름(시설·동네)을 적어 둠 — 지명 찾기는 1초에 한 번만 물을 수 있어서. k = "위도,경도"(약 100m)
         private fun v6(d: SQLiteDatabase) { d.execSQL("CREATE TABLE IF NOT EXISTS names(k TEXT PRIMARY KEY, name TEXT, at INTEGER)") }
         // 5: 제안의 갈래(kind 0 같은 때 · 1 곳 규칙 · 2 여행), 고를 폴더들(cands), 사진마다 붙는 말(tag: 그날 근거·도시)
@@ -101,20 +119,21 @@ object Sort {
         }
         // 4: 모습 비교(그림 인식)를 버리고 찍은 곳으로 → 예전 제안은 기준이 달라 모두 버림. 5: 열·표만 더함 (옮긴 기록은 그대로)
         override fun onUpgrade(d: SQLiteDatabase, a: Int, b: Int) {
-            if (a < 4) { for (t in listOf("s", "ex", "geo", "r")) d.execSQL("DROP TABLE IF EXISTS $t"); onCreate(d) } else { if (a < 5) v5(d); if (a < 6) v6(d) }
+            if (a < 4) { for (t in listOf("s", "ex", "geo", "r")) d.execSQL("DROP TABLE IF EXISTS $t"); onCreate(d) } else { if (a < 5) v5(d); if (a < 6) v6(d); if (a < 7) v7(d) }
         }
     }
     @Volatile private var dbh: Db? = null
     private fun db(ctx: Context) = (dbh ?: synchronized(this) { dbh ?: Db(ctx.applicationContext).also { dbh = it } }).writableDatabase
 
     /** dst = 옮길 곳 (곳 규칙에서 아직 안 고른 날은 빈 글), tag = 그날의 근거·도시 */
-    class Entry(val id: Long, val name: String, val src: String, val dst: String, val why: String, val at: Long, val state: Int, val err: String, val taken: Long = 0, val tag: String = "") {
-        val uri get() = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+    class Entry(val id: Long, val name: String, val src: String, val dst: String, val why: String, val at: Long, val state: Int, val err: String, val taken: Long = 0, val tag: String = "",
+                val video: Boolean = false, val dur: Long = 0) {
+        val uri get() = uriOf(id, video)
     }
-    private const val COLS = "s.id, name, src, dst, why, at, state, err, IFNULL(g.taken, 0), IFNULL(tag, '')"
+    private const val COLS = "s.id, name, src, dst, why, at, state, err, IFNULL(g.taken, 0), IFNULL(tag, ''), IFNULL(g.vid, 0), IFNULL(g.dur, 0)"
     private fun entries(ctx: Context, where: String, args: Array<String>? = null): List<Entry> =
         db(ctx).rawQuery("SELECT $COLS FROM s LEFT JOIN geo g ON g.id = s.id WHERE $where", args).use { c ->
-            List(c.count) { c.moveToNext(); Entry(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getLong(5), c.getInt(6), c.getString(7) ?: "", c.getLong(8), c.getString(9)) }
+            List(c.count) { c.moveToNext(); Entry(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", c.getString(3) ?: "", c.getString(4) ?: "", c.getLong(5), c.getInt(6), c.getString(7) ?: "", c.getLong(8), c.getString(9), c.getInt(10) == 1, c.getLong(11)) }
         }
     /** 최근 것 (새것부터) */
     fun recent(ctx: Context, limit: Int, state: Int): List<Entry> = entries(ctx, "state=$state ORDER BY at DESC LIMIT $limit")
@@ -133,11 +152,12 @@ object Sort {
     }
 
     /** 서버의 자리: 사진 번호 → (서버 경로, 백업됨). 백업 기록에 없으면 빠짐 */
-    fun serverOf(ctx: Context, ids: Collection<Long>): Map<Long, Pair<String, Boolean>> {
+    fun serverOf(ctx: Context, es: Collection<Entry>): Map<Long, Pair<String, Boolean>> {
         val out = HashMap<Long, Pair<String, Boolean>>()
         try {
             val d = Backup.db(ctx)
-            for (part in ids.chunked(500)) d.rawQuery("SELECT id, srv_path, state FROM media WHERE id IN (${part.joinToString(",") { (it * 2).toString() }})", null).use { c ->
+            // 백업 기록의 번호 = 사진 번호×2 (+1 이면 동영상)
+            for (part in es.chunked(500)) d.rawQuery("SELECT id, srv_path, state FROM media WHERE id IN (${part.joinToString(",") { (it.id * 2 + if (it.video) 1 else 0).toString() }})", null).use { c ->
                 while (c.moveToNext()) out[c.getLong(0) / 2] = (c.getString(1) ?: "") to (c.getInt(2) == Backup.DONE) }
         } catch (e: Exception) { }
         return out
@@ -151,32 +171,35 @@ object Sort {
     fun phoneFolders(ctx: Context): List<Pair<String, Int>> {
         pfCache?.let { if (System.currentTimeMillis() - it.first < 20_000) return it.second }
         val m = HashMap<String, Int>()
-        ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { c ->
+        ctx.contentResolver.query(FILES, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), MEDIA, null, null)?.use { c ->
             while (c.moveToNext()) { val r = c.getString(0) ?: continue; if (r != Learn.WATCH && (r.startsWith("DCIM/") || r.startsWith("Pictures/"))) m[r] = (m[r] ?: 0) + 1 } }
         return m.entries.sortedWith(compareBy({ !it.key.startsWith("DCIM/") }, { it.key.lowercase() })).map { it.key to it.value }.also { pfCache = System.currentTimeMillis() to it }
     }
 
     /** 정리할 폴더들에 있는 사진 수 */
-    fun cameraCount(ctx: Context): Int = Settings(ctx).sources.sumOf { src -> ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID),
-        "${MediaStore.MediaColumns.RELATIVE_PATH}=?", arrayOf(src), null)?.use { it.count } ?: 0 }
+    fun cameraCount(ctx: Context): Int = Settings(ctx).sources.sumOf { src -> ctx.contentResolver.query(FILES, arrayOf(MediaStore.MediaColumns._ID),
+        "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND $MEDIA", arrayOf(src), null)?.use { it.count } ?: 0 }
 
     /** 사진이 있는 모든 폴더 → 장수 (정리할 폴더 고르기용) */
     fun allFolders(ctx: Context): List<Pair<String, Int>> {
         val m = HashMap<String, Int>()
-        ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), null, null, null)?.use { c ->
+        ctx.contentResolver.query(FILES, arrayOf(MediaStore.MediaColumns.RELATIVE_PATH), MEDIA, null, null)?.use { c ->
             while (c.moveToNext()) { val r = c.getString(0) ?: continue; m[r] = (m[r] ?: 0) + 1 } }
         return m.entries.sortedBy { it.key.lowercase() }.map { it.key to it.value }
     }
 
     // ---------- 찍은 곳·때 읽기 ----------
-    private class Row(val id: Long, val name: String, val rel: String, val mt: Long, var taken: Long, val added: Long) { var lat = Double.NaN; var lon = Double.NaN }
+    private class Row(val id: Long, val name: String, val rel: String, val mt: Long, var taken: Long, val added: Long, val video: Boolean = false, var dur: Long = 0) {
+        var lat = Double.NaN; var lon = Double.NaN
+        val hasLoc get() = !lat.isNaN() && !(lat == 0.0 && lon == 0.0)
+    }
 
     /**
      * 사진 안에 적힌 위치와 찍은 때 [lat, lon, taken(ms, 모르면 0)]. 못 읽으면 null.
      * 찍은 때는 사진 안의 것을 먼저 믿음 (휴대폰 목록의 날짜는 옮기거나 복사하면 바뀔 수 있음). 시간대가 안 적혀 있으면 이 휴대폰의 시간대로 봄.
      * ACCESS_MEDIA_LOCATION 권한이 없으면 안드로이드가 위치를 지우고 줌.
      */
-    private fun exif(ctx: Context, id: Long): DoubleArray? = try {
+    private fun exif(ctx: Context, id: Long, video: Boolean = false): DoubleArray? = if (video) clip(ctx, id) else try {
         val uri = MediaStore.setRequireOriginal(ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id))
         ctx.contentResolver.openInputStream(uri)?.use { s ->
             val x = android.media.ExifInterface(s)
@@ -192,24 +215,62 @@ object Sort {
         }
     } catch (e: Exception) { null }
 
+    /**
+     * 동영상 안에 적힌 위치 [lat, lon, taken(0: 목록의 날짜를 씀), 길이 ms]. 위치는 "+37.5665+126.9780/" 꼴 (ISO 6709).
+     * 위치가 없으면 lat·lon NaN.
+     */
+    private fun clip(ctx: Context, id: Long): DoubleArray? {
+        val m = android.media.MediaMetadataRetriever()
+        return try {
+            m.setDataSource(ctx, MediaStore.setRequireOriginal(uriOf(id, true)))
+            val dur = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+            val ll = m.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_LOCATION)?.let { iso6709(it) }
+            doubleArrayOf(ll?.first ?: Double.NaN, ll?.second ?: Double.NaN, 0.0, dur.toDouble())
+        } catch (e: Exception) { null } finally { try { m.release() } catch (e: Exception) { } }
+    }
+    /** "+37.5665+126.9780/" · "-33.8688+151.2093+012.3/" → (위도, 경도) */
+    fun iso6709(s: String): Pair<Double, Double>? {
+        val r = Regex("([+-]\\d+(?:\\.\\d+)?)([+-]\\d+(?:\\.\\d+)?)").find(s) ?: return null
+        val lat = r.groupValues[1].toDoubleOrNull() ?: return null; val lon = r.groupValues[2].toDoubleOrNull() ?: return null
+        return if (lat in -90.0..90.0 && lon in -180.0..180.0) lat to lon else null
+    }
+
+    /** 위치가 없는 동영상: 앞뒤 30분 안에 찍은 (위치 있는) 사진 가운데 가장 가까운 때의 위치를 빌림 → 그 사진들과 같은 묶음으로 */
+    private fun borrow(rows: List<Row>, pool: List<Row>) {
+        val known = pool.filter { !it.video && it.hasLoc && it.taken > 0 }.sortedBy { it.taken }
+        if (known.isEmpty()) return
+        val ts = LongArray(known.size) { known[it].taken }
+        for (r in rows) {
+            if (!r.video || r.hasLoc || r.taken <= 0) continue
+            var i = java.util.Arrays.binarySearch(ts, r.taken); if (i < 0) i = -i - 1
+            val best = listOfNotNull(known.getOrNull(i - 1), known.getOrNull(i)).minByOrNull { kotlin.math.abs(it.taken - r.taken) } ?: continue
+            if (kotlin.math.abs(best.taken - r.taken) <= 30 * 60_000L) { r.lat = best.lat; r.lon = best.lon }
+        }
+    }
+    /** 시험용: (찍은 때, 동영상, [위도, 경도]) 목록 → 빌린 뒤의 위치 */
+    fun borrowForTest(rows: List<Triple<Long, Boolean, DoubleArray>>): List<Pair<Double, Double>> {
+        val rs = rows.mapIndexed { i, (t, v, ll) -> Row(i.toLong(), "", "", 0, t, 0, v).apply { lat = ll[0]; lon = ll[1] } }
+        borrow(rs, rs); return rs.map { it.lat to it.lon }
+    }
+
     /** 사진들의 위치를 채움 (적어 둔 것은 그대로, 새것·바뀐 것만 파일에서 읽음 — 4개씩 함께) */
     private fun locate(ctx: Context, rows: List<Row>, stop: () -> Boolean, onProgress: ((Int, Int) -> Unit)?) {
         val d = db(ctx)
-        val known = HashMap<Long, DoubleArray>()   // id → [lat, lon, mt, taken]
-        d.rawQuery("SELECT id, lat, lon, mt, taken FROM geo", null).use { c -> while (c.moveToNext()) known[c.getLong(0)] = doubleArrayOf(if (c.isNull(1)) Double.NaN else c.getDouble(1), if (c.isNull(2)) Double.NaN else c.getDouble(2), c.getLong(3).toDouble(), c.getLong(4).toDouble()) }
+        val known = HashMap<Long, DoubleArray>()   // id → [lat, lon, mt, taken, dur]
+        d.rawQuery("SELECT id, lat, lon, mt, taken, IFNULL(dur, 0) FROM geo", null).use { c -> while (c.moveToNext()) known[c.getLong(0)] = doubleArrayOf(if (c.isNull(1)) Double.NaN else c.getDouble(1), if (c.isNull(2)) Double.NaN else c.getDouble(2), c.getLong(3).toDouble(), c.getLong(4).toDouble(), c.getLong(5).toDouble()) }
         val todo = ArrayList<Row>()
-        for (r in rows) { val k = known[r.id]; if (k != null && k[2].toLong() == r.mt) { r.lat = k[0]; r.lon = k[1]; if (k[3] > 0) r.taken = k[3].toLong() } else todo += r }
+        for (r in rows) { val k = known[r.id]; if (k != null && k[2].toLong() == r.mt) { r.lat = k[0]; r.lon = k[1]; if (k[3] > 0) r.taken = k[3].toLong(); if (k[4] > 0) r.dur = k[4].toLong() } else todo += r }
         if (todo.isEmpty()) return
         val done = AtomicInteger(0)
         val pool = Executors.newFixedThreadPool(4)
         try {
             for (part in todo.chunked(200)) {
                 if (stop()) break
-                part.map { r -> pool.submit { if (!stop()) exif(ctx, r.id)?.let { r.lat = it[0]; r.lon = it[1]; if (it[2] > 0) r.taken = it[2].toLong() }; done.incrementAndGet() } }.forEach { it.get() }
+                part.map { r -> pool.submit { if (!stop()) exif(ctx, r.id, r.video)?.let { r.lat = it[0]; r.lon = it[1]; if (it[2] > 0) r.taken = it[2].toLong(); if (it.size > 3 && it[3] > 0) r.dur = it[3].toLong() }; done.incrementAndGet() } }.forEach { it.get() }
                 d.beginTransaction()
                 try {
                     for (r in part) d.insertWithOnConflict("geo", null, ContentValues().apply {
-                        put("id", r.id); put("taken", r.taken); put("mt", r.mt); if (!r.lat.isNaN()) { put("lat", r.lat); put("lon", r.lon) }
+                        put("id", r.id); put("taken", r.taken); put("mt", r.mt); put("vid", if (r.video) 1 else 0); put("dur", r.dur); if (!r.lat.isNaN()) { put("lat", r.lat); put("lon", r.lon) }
                     }, SQLiteDatabase.CONFLICT_REPLACE)
                     d.setTransactionSuccessful()
                 } finally { d.endTransaction() }
@@ -290,14 +351,14 @@ object Sort {
 
     // ---------- 옮기기 ----------
     private fun exists(ctx: Context, rel: String, name: String): Boolean =
-        ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID),
+        ctx.contentResolver.query(FILES, arrayOf(MediaStore.MediaColumns._ID),
             "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf(rel, name), null)?.use { it.count > 0 } ?: false
 
     /** 사진을 다른 폴더로 (파일은 그대로, 자리만). 안 되면 까닭을 던짐 */
-    private fun move(ctx: Context, id: Long, name: String, to: String) {
+    private fun move(ctx: Context, id: Long, name: String, to: String, video: Boolean = false) {
         if (!allowed()) throw IllegalStateException("'모든 파일 접근' 권한이 필요합니다")
         if (exists(ctx, to, name)) throw IllegalStateException("그 폴더에 같은 이름의 사진이 이미 있음")
-        val uri = ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+        val uri = uriOf(id, video)
         val first = try {
             if (ctx.contentResolver.update(uri, ContentValues().apply { put(MediaStore.MediaColumns.RELATIVE_PATH, to) }, null, null) > 0) return
             "바뀐 것이 없음"
@@ -337,18 +398,20 @@ object Sort {
             val folders = st.folders; val sources = st.sources
             val since = if (onlyNew) st.since / 1000 else 0
             val cam = ArrayList<Row>(); val placed = ArrayList<Row>()
-            ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+            ctx.contentResolver.query(FILES,
                 arrayOf(MediaStore.MediaColumns._ID, MediaStore.MediaColumns.DISPLAY_NAME, MediaStore.MediaColumns.RELATIVE_PATH, MediaStore.MediaColumns.DATE_MODIFIED,
-                    MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.IS_PENDING), null, null, null)?.use { c ->
+                    MediaStore.MediaColumns.DATE_TAKEN, MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.IS_PENDING, MediaStore.Files.FileColumns.MEDIA_TYPE, MediaStore.MediaColumns.DURATION), MEDIA, null, null)?.use { c ->
                 while (c.moveToNext()) {
                     if (c.getInt(6) == 1) continue
                     val rel = c.getString(2) ?: continue
                     val added = c.getLong(5)
-                    val r = Row(c.getLong(0), c.getString(1) ?: "", rel, c.getLong(3), if (c.isNull(4) || c.getLong(4) <= 0) c.getLong(3) * 1000 else c.getLong(4), added)
+                    val r = Row(c.getLong(0), c.getString(1) ?: "", rel, c.getLong(3), if (c.isNull(4) || c.getLong(4) <= 0) c.getLong(3) * 1000 else c.getLong(4), added,
+                        c.getInt(7) == MediaStore.Files.FileColumns.MEDIA_TYPE_VIDEO, if (c.isNull(8)) 0 else c.getLong(8))
                     if (rel in sources) { if (added >= since) cam += r } else if (rel in folders) placed += r
                 }
             }
             locate(ctx, cam + placed, stop, onProgress)
+            borrow(cam, cam + placed)   // 위치 없는 동영상 → 앞뒤 30분 사진의 위치
             osmLeft = 120
             if (stop()) return Result(0, 0, 0, 0, 0, "멈춤 — 다시 누르면 이어서 (읽은 것은 남아 있음)")
 
@@ -411,9 +474,9 @@ object Sort {
             // 새로 찍은 사진: '확실한 것은 옮김'이면 같은 때 같은 곳 근거가 있는 것만 옮김
             if (onlyNew && st.auto && allowed()) for (p in plans) if (p.sure && p.folder != null && p.kind != Learn.TRIP)
                 for (e in entries(ctx, "state=$SUGGEST AND grp=?", arrayOf("g" + p.ids.first()))) if (accept(ctx, e) == null) { moved++; sug-- }
-            val noGps = open.count { it.lat.isNaN() || (it.lat == 0.0 && it.lon == 0.0) }
+            val noGps = open.count { !it.hasLoc }
             val left = open.size - sug - moved
-            val msg = (if (moved > 0) "옮김 ${moved}장 · " else "") + "제안 ${"%,d".format(sug)}장 (${plans.size}묶음) · 그대로 둔 사진 ${"%,d".format(left)}장 (위치 없음 ${"%,d".format(noGps)}장 포함)"
+            val msg = (if (moved > 0) "옮김 ${moved}장 · " else "") + "제안 ${"%,d".format(sug)}장 (${plans.size}묶음) · 그대로 둔 것 ${"%,d".format(left)}장 (위치 없음 ${"%,d".format(noGps)}장 포함)"
             st.lastMsg = msg; st.lastRun = System.currentTimeMillis(); st.rulesSeen = st.rulesNow
             return Result(moved, sug, plans.size, noGps, left, msg)
         } catch (e: Throwable) {
@@ -424,7 +487,7 @@ object Sort {
 
     /** 제안을 받아들임 (또는 다른 폴더로). 안 되면 까닭 */
     fun accept(ctx: Context, e: Entry, to: String = e.dst): String? = try {
-        move(ctx, e.id, e.name, to)
+        move(ctx, e.id, e.name, to, e.video)
         db(ctx).execSQL("UPDATE s SET state=$MOVED, dst=?, at=${System.currentTimeMillis()} WHERE id=${e.id}", arrayOf(to))
         keepBackedUp(ctx, to)
         null
@@ -528,10 +591,10 @@ object Sort {
     /** 되돌리기: 옮긴 사진을 원래 폴더로. 다시 제안하지 않게 '되돌림'으로 적어 둠 */
     fun undo(ctx: Context, e: Entry): String? = try {
         // 사진 번호가 그대로면 그 번호로, 아니면 옮긴 폴더에서 이름으로 찾음
-        val id = ctx.contentResolver.query(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, arrayOf(MediaStore.MediaColumns._ID),
-            "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=?", arrayOf(e.dst, e.name), null)?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
+        val id = ctx.contentResolver.query(FILES, arrayOf(MediaStore.MediaColumns._ID),
+            "${MediaStore.MediaColumns.RELATIVE_PATH}=? AND ${MediaStore.MediaColumns.DISPLAY_NAME}=? AND $MEDIA", arrayOf(e.dst, e.name), null)?.use { c -> if (c.moveToFirst()) c.getLong(0) else null }
             ?: throw IllegalStateException("옮긴 폴더에 그 사진이 없습니다 (지웠거나 다른 곳으로 옮김)")
-        move(ctx, id, e.name, e.src)
+        move(ctx, id, e.name, e.src, e.video)
         db(ctx).execSQL("UPDATE s SET state=$UNDONE, at=${System.currentTimeMillis()} WHERE id=${e.id}")
         null
     } catch (ex: Exception) { ex.message ?: ex.javaClass.simpleName }
@@ -562,6 +625,7 @@ object SortSchedule {
         if (runningJob == JOB_WATCH) return   // 같은 번호로 다시 예약하면 돌던 일이 멈춤 → 끝날 때 스스로 다시 예약
         js.schedule(JobInfo.Builder(JOB_WATCH, ComponentName(ctx, SortJob::class.java))
             .addTriggerContentUri(JobInfo.TriggerContentUri(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))
+            .addTriggerContentUri(JobInfo.TriggerContentUri(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, JobInfo.TriggerContentUri.FLAG_NOTIFY_FOR_DESCENDANTS))   // 새 동영상도
             .setTriggerContentUpdateDelay(30_000).setTriggerContentMaxDelay(120_000).build())
     }
 }

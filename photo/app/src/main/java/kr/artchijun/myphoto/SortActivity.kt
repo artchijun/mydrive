@@ -69,7 +69,10 @@ class SortActivity : Activity() {
     }
     override fun onResume() { super.onResume(); reload() }
     override fun onDestroy() { super.onDestroy(); quit = true; bg.shutdownNow(); thumbs.shutdownNow() }
-    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) { super.onRequestPermissionsResult(code, perms, res); reload() }
+    override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, res: IntArray) {
+        super.onRequestPermissionsResult(code, perms, res)
+        if (scanAfterAsk && canRead()) { scanAfterAsk = false; scan() } else reload()
+    }
     @Deprecated("") override fun onBackPressed() { if (showSettings) { showSettings = false; build() } else { @Suppress("DEPRECATION") super.onBackPressed() } }
 
     /** 제안 묶음·사진 수를 뒤에서 다시 읽고 화면을 새로 */
@@ -80,7 +83,7 @@ class SortActivity : Activity() {
             if (stale) runOnUiThread { toast("나누는 기준이 바뀌어 예전 제안을 지웠습니다. 다시 살펴보세요") }
             val g = try { Sort.groups(this) } catch (e: Throwable) { emptyList() }
             val p = try { Sort.places(this, 0) } catch (e: Throwable) { emptyList() }
-            val sv = try { Sort.serverOf(this, g.flatMap { x -> x.entries.map { it.id } }) } catch (e: Throwable) { emptyMap() }
+            val sv = try { Sort.serverOf(this, g.flatMap { x -> x.entries }) } catch (e: Throwable) { emptyMap() }
             val k = try { Sort.cameraCount(this) } catch (e: Throwable) { -1 }
             runOnUiThread { groups = g; pairs = p; srv = sv; camN = k; if (!isFinishing) build() }
         } } catch (e: Exception) {}
@@ -96,6 +99,18 @@ class SortActivity : Activity() {
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
     private fun time(t: Long) = SimpleDateFormat("M/d HH:mm", Locale.KOREA).format(Date(t))
     private fun n(k: Int) = "%,d".format(k)
+    /** 장수: 동영상이 섞이면 "사진 12장 · 동영상 3개" */
+    private fun cnt(l: List<Sort.Entry>): String {
+        val v = l.count { it.video }
+        return if (v == 0) "${n(l.size)}장" else if (v == l.size) "동영상 ${n(v)}개" else "사진 ${n(l.size - v)}장 · 동영상 ${n(v)}개"
+    }
+    /** 동영상 길이 0:42 · 1:02:03 */
+    private fun clock(ms: Long): String { val t = ms / 1000; return if (t >= 3600) "%d:%02d:%02d".format(t / 3600, t / 60 % 60, t % 60) else "%d:%02d".format(t / 60, t % 60) }
+    /** 동영상 재생 (휴대폰의 동영상 앱으로) */
+    private fun play(e: Sort.Entry) {
+        try { startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(e.uri, "video/*").addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+        catch (x: Exception) { toast("동영상을 열 앱이 없습니다") }
+    }
     private fun span(a: Long, b: Long): String {
         val y = SimpleDateFormat("yyyy년 M월 d일", Locale.KOREA); val md = SimpleDateFormat("M월 d일", Locale.KOREA)
         return if (y.format(Date(a)) == y.format(Date(b))) y.format(Date(a)) else y.format(Date(a)) + " ~ " + md.format(Date(b))
@@ -112,15 +127,16 @@ class SortActivity : Activity() {
             val b = try { contentResolver.loadThumbnail(uri, Size(240, 240), null) } catch (x: Exception) { null }
             if (b != null) { thumbCache.put(uri, b); runOnUiThread { if (!isFinishing && iv.tag == uri) iv.setImageBitmap(b) } } }
     }
-    private fun uriOf(id: Long) = android.content.ContentUris.withAppendedId(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, id)
+    private fun uriOf(id: Long, vids: Set<Long>) = Sort.uriOf(id, id in vids)
     /** 보기 사진 한 줄 (4장까지) */
     private fun preview(ids: List<Long>): View {
         val gap = ui.dp(6)
         val size = (resources.displayMetrics.widthPixels - ui.dp(64) - gap * 3) / 4
         val r = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, gap, 0, 0) }
+        val vids = Sort.videos(this, ids.take(4))
         ids.take(4).forEachIndexed { i, id ->
             r.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true
-                layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap }; thumb(this, uriOf(id)) })
+                layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap }; thumb(this, uriOf(id, vids)) })
         }
         return r
     }
@@ -134,9 +150,12 @@ class SortActivity : Activity() {
 
     // ---------- 권한 ----------
     private fun canRead() = checkSelfPermission(if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_IMAGES else Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+    /** 동영상 읽기 (안드로이드 13 이상은 사진과 따로 묻는 권한). 없으면 동영상은 정리에서 빠짐 */
+    private fun canVideo() = Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.READ_MEDIA_VIDEO) == PackageManager.PERMISSION_GRANTED
+    private var askedVideo = false
     private fun canLocate() = checkSelfPermission(Manifest.permission.ACCESS_MEDIA_LOCATION) == PackageManager.PERMISSION_GRANTED
     private fun askRead() {
-        val want = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.ACCESS_MEDIA_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
+        val want = if (Build.VERSION.SDK_INT >= 33) arrayOf(Manifest.permission.READ_MEDIA_IMAGES, Manifest.permission.READ_MEDIA_VIDEO, Manifest.permission.ACCESS_MEDIA_LOCATION, Manifest.permission.POST_NOTIFICATIONS)
                    else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE, Manifest.permission.ACCESS_MEDIA_LOCATION)
         requestPermissions(want, 8)
     }
@@ -161,7 +180,12 @@ class SortActivity : Activity() {
     }
     private fun say(s: String) = runOnUiThread { busy = s; body.findViewWithTag<TextView>("state")?.text = s }
 
+    private var scanAfterAsk = false
     private fun scan() {
+        if (!canVideo() && !askedVideo) {   // 예전에 사진 권한만 준 경우: 한 번 묻고, 답한 뒤 이어서 살펴봄
+            askedVideo = true; scanAfterAsk = true
+            toast("동영상도 함께 정리하려면 '동영상' 권한을 허용해 주세요 (허용하지 않으면 사진만)"); askRead(); return
+        }
         if (!canRead() || !canLocate()) { askRead(); return }
         halt = false
         work("사진의 찍은 곳을 읽는 중…") {
@@ -198,10 +222,10 @@ class SortActivity : Activity() {
         val (title, desc, btn) = when {
             !canRead() || !canLocate() -> Triple("사진과 찍은 곳을 읽을 권한이 필요합니다", "사진 안의 위치 정보(GPS)로 어느 폴더에 갈지 찾습니다. 사진은 휴대폰 밖으로 나가지 않습니다.", "권한 주기")
             busy != null -> Triple(busy!!, "화면을 열어 두세요. 멈춰도 읽은 데까지는 남습니다.", if (busy!!.startsWith("사진의 찍은 곳")) "멈추기" else "")
-            nSug > 0 -> Triple("제안 ${groups.size}묶음 · ${n(nSug)}장", "묶음마다 근거를 보고 [옮기기]나 [아니에요]를 누르세요. 사진 줄은 옆으로 밀어 보고, ✕ 는 그 사진 빼기, 사진을 누르면 크게 보기.", "")
+            nSug > 0 -> Triple("제안 ${groups.size}묶음 · ${n(nSug)}장", "묶음마다 근거를 보고 [옮기기]나 [아니에요]를 누르세요. 사진 줄은 옆으로 밀어 보고, ✕ 는 그 사진 빼기, 사진을 누르면 크게 보기 (▶ 는 동영상 — 크게 보기에서 재생).", "")
             st.lastRun > 0 -> Triple("제안할 것이 없습니다", st.lastMsg + "  (" + time(st.lastRun) + ")", "다시 살펴보기")
             else -> Triple(srcName() + "의 사진 " + (if (camN >= 0) "${n(camN)}장을" else "을") + " 내 폴더로",
-                "찍은 곳(사진 안의 GPS)으로 나눕니다.\n· 같은 때 같은 곳 사진이 이미 든 폴더가 있으면 그 폴더\n· 내가 정한 곳 규칙(예: 연구소 → 연구소 폴더)\n· 처음 가 본 곳이 이어지면 여행 폴더 하나\n· 위치가 없거나 애매한 사진은 그대로 둠\n살펴보기만 하고, 옮기는 것은 직접 누를 때만.", "살펴보기")
+                "찍은 곳(사진·동영상 안의 위치)으로 나눕니다.\n· 같은 때 같은 곳 사진이 이미 든 폴더가 있으면 그 폴더\n· 내가 정한 곳 규칙(예: 연구소 → 연구소 폴더)\n· 처음 가 본 곳이 이어지면 여행 폴더 하나\n· 위치 없는 동영상은 앞뒤 30분 안에 찍은 사진을 따라감\n· 위치가 없거나 애매한 사진은 그대로 둠\n살펴보기만 하고, 옮기는 것은 직접 누를 때만.", "살펴보기")
         }
         val kids = arrayListOf<View>(
             ui.label(title, 18f, if (busy != null) ui.accent else ui.text, bold = true).apply { tag = "state"; setPadding(0, ui.dp(10), 0, 0) },
@@ -292,7 +316,7 @@ class SortActivity : Activity() {
         }
         val folded = fold[g.key] ?: (groups.size > 2)          // 카드가 많으면 처음엔 접어 둠
         val kids = arrayListOf<View>(
-            ui.row(ui.label((if (folded) "▸ " else "▾ ") + "$name   ${n(c)}장", 16f, ui.text, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) })
+            ui.row(ui.label((if (folded) "▸ " else "▾ ") + "$name   ${cnt(g.entries)}", 16f, ui.text, bold = true).apply { layoutParams = ui.lp(0, weight = 1f) })
                 .apply { setPadding(0, ui.dp(10), 0, 0); background = ui.press(null); setOnClickListener { fold[g.key] = !folded; build() } },
             ui.label(span(g.from, g.to), 12.5f, ui.sub).apply { setPadding(0, ui.dp(2), 0, 0) })
         // 옮길 곳 한 줄: 폴더가 하나면 그 폴더, 날마다 고르는 카드면 고른 날·안 고른 날 수
@@ -350,7 +374,7 @@ class SortActivity : Activity() {
         val choose = g.kind == Learn.RULE && g.cands.size > 1
         val cur = l.first().dst
         val picked = !choose || cur.isNotEmpty()
-        val head = ui.row(ui.label("$label · ${n(l.size)}장" + (if (tag.isNotEmpty()) " · $tag" else ""), 14f, ui.text, bold = true).apply {
+        val head = ui.row(ui.label("$label · ${cnt(l)}" + (if (tag.isNotEmpty()) " · $tag" else ""), 14f, ui.text, bold = true).apply {
             setOnClickListener { if (!opened.remove(key)) opened += key; build() } })
         if (choose) {
             head.addView(TextView(this).apply {
@@ -363,7 +387,7 @@ class SortActivity : Activity() {
             if (picked && note.isNotEmpty() && note != "규칙" && note != "고르세요") head.addView(ui.label("미리 고름", 11f, ui.sub).apply { setPadding(ui.dp(6), 0, 0, 0) })
         }
         head.addView(View(this).apply { layoutParams = ui.lp(0, weight = 1f) })
-        head.addView(small("빼기") { Sort.dismiss(this, l.map { it.id }); toast("$label ${n(l.size)}장을 뺐습니다 (카메라 폴더에 그대로)"); reload() }
+        head.addView(small("빼기") { Sort.dismiss(this, l.map { it.id }); toast("$label ${cnt(l)}을 뺐습니다 (카메라 폴더에 그대로)"); reload() }
             .apply { layoutParams = LinearLayout.LayoutParams(ui.dp(60), -2) })
         col.addView(head)
         col.addView(strip(l) { idx -> viewer(g, l, idx) }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = ui.dp(6) })
@@ -388,9 +412,13 @@ class SortActivity : Activity() {
             val cell = FrameLayout(this).apply { layoutParams = LinearLayout.LayoutParams(size, size).apply { if (i > 0) leftMargin = gap } }
             cell.addView(ImageView(this).apply { scaleType = ImageView.ScaleType.CENTER_CROP; background = ui.round(ui.line, 6); clipToOutline = true; contentDescription = e.name; thumb(this, e.uri)
                 setOnClickListener { onTap(i) } }, FrameLayout.LayoutParams(-1, -1))
+            if (e.video) cell.addView(TextView(this).apply {   // 동영상: ▶ 길이
+                text = "▶ " + if (e.dur > 0) clock(e.dur) else ""; textSize = 11f; setTextColor(android.graphics.Color.WHITE)
+                background = ui.round(0xAA000000.toInt(), 8); setPadding(ui.dp(5), ui.dp(1), ui.dp(5), ui.dp(1))
+            }, FrameLayout.LayoutParams(-2, -2, android.view.Gravity.BOTTOM or android.view.Gravity.START).apply { leftMargin = ui.dp(4); bottomMargin = ui.dp(4) })
             cell.addView(TextView(this).apply {
                 text = "✕"; textSize = 12f; setTextColor(android.graphics.Color.WHITE); gravity = android.view.Gravity.CENTER
-                background = ui.round(0xAA000000.toInt(), 12); contentDescription = "이 사진 빼기"
+                background = ui.round(0xAA000000.toInt(), 12); contentDescription = if (e.video) "이 동영상 빼기" else "이 사진 빼기"
                 setOnClickListener { Sort.dismiss(this@SortActivity, listOf(e.id)); toast("${e.name} 뺌 (그대로 둠)"); reload() }
             }, FrameLayout.LayoutParams(ui.dp(24), ui.dp(24), android.view.Gravity.TOP or android.view.Gravity.END).apply { topMargin = ui.dp(3); rightMargin = ui.dp(3) })
             return cell
@@ -398,7 +426,7 @@ class SortActivity : Activity() {
         val shown = if (key in openStrips) l.size else minOf(STRIP, l.size)
         for (i in 0 until shown) r.addView(cellOf(i, l[i]))
         if (shown < l.size) r.addView(TextView(this).apply {
-            text = "+${n(l.size - shown)}장\n모두 보기"; textSize = 13f; setTextColor(ui.text); gravity = android.view.Gravity.CENTER
+            text = "+${n(l.size - shown)}\n모두 보기"; textSize = 13f; setTextColor(ui.text); gravity = android.view.Gravity.CENTER
             background = ui.press(ui.round(ui.panel2, 6, ui.line), 6)
             setOnClickListener { v ->   // 이 칸을 빼고 나머지 사진 칸을 붙임 (썸네일은 보이는 대로 차례로 읽음)
                 openStrips += key; r.removeView(v)
@@ -450,18 +478,24 @@ class SortActivity : Activity() {
         var changed = false
         val d = android.app.Dialog(this, android.R.style.Theme_Black_NoTitleBar_Fullscreen)
         val zv = PeekView(this).apply { setBackgroundColor(android.graphics.Color.BLACK) }
+        val playBtn = TextView(this).apply {   // 동영상: 가운데 ▶ (누르면 동영상 앱으로 재생)
+            text = "▶"; textSize = 30f; setTextColor(android.graphics.Color.WHITE); gravity = android.view.Gravity.CENTER
+            background = ui.round(0x99000000.toInt(), 40); contentDescription = "동영상 재생"; visibility = View.GONE
+        }
         val info = TextView(this).apply { setTextColor(android.graphics.Color.WHITE); textSize = 13f; setBackgroundColor(0x99000000.toInt()); setPadding(ui.dp(14), ui.dp(12), ui.dp(14), ui.dp(12)); setLineSpacing(0f, 1.15f) }
         fun show() {
             val e = list[i]
             zv.setImageDrawable(null); zv.tag = e.uri
-            info.text = "${e.name}   (${i + 1}/${list.size})\n휴대폰 ${e.src.trimEnd('/')} → ${where(e)}\n${server(e)}"
+            playBtn.visibility = if (e.video) View.VISIBLE else View.GONE
+            playBtn.setOnClickListener { play(e) }
+            info.text = "${e.name}" + (if (e.video) "   동영상 ${clock(e.dur)}" else "") + "   (${i + 1}/${list.size})\n휴대폰 ${e.src.trimEnd('/')} → ${where(e)}\n${server(e)}"
             thumbs.execute {
                 val b = try { contentResolver.loadThumbnail(e.uri, Size(2048, 2048), null) } catch (x: Exception) { null }
                 if (b != null) runOnUiThread { if (zv.tag == e.uri) zv.setImageBitmap(b) }
             }
         }
         val bar = ui.row(
-            ui.button("이 사진 빼기", primary = false) {
+            ui.button("빼기", primary = false) {
                 val e = list.removeAt(i); Sort.dismiss(this, listOf(e.id)); changed = true; toast("${e.name} 뺌 (카메라 폴더에 그대로)")
                 if (list.isEmpty()) d.dismiss() else { i = i.coerceAtMost(list.size - 1); show() }
             }.apply { layoutParams = ui.lp(0, weight = 1f) },
@@ -471,6 +505,7 @@ class SortActivity : Activity() {
         zv.onTap = { val v = if (info.visibility == View.VISIBLE) View.GONE else View.VISIBLE; info.visibility = v; bar.visibility = v }
         d.setContentView(FrameLayout(this).apply {
             addView(zv, FrameLayout.LayoutParams(-1, -1))
+            addView(playBtn, FrameLayout.LayoutParams(ui.dp(80), ui.dp(80), android.view.Gravity.CENTER))
             addView(info, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.TOP))
             addView(bar, FrameLayout.LayoutParams(-1, -2, android.view.Gravity.BOTTOM))
             // 위 상태 표시줄·아래 막대(내비게이션)에 글과 단추가 가리지 않게 그만큼 비킴
@@ -588,7 +623,7 @@ class SortActivity : Activity() {
             val all = Sort.phoneFolders(this)
             body.addView(card(*all.map { (rel, k) ->
                 val picked = rel in folders
-                item((if (picked) "✓  " else "     ") + rel.trimEnd('/').removePrefix("DCIM/"), "사진 ${n(k)}장" + if (picked) "" else " · 뺌 (이 폴더로는 제안하지 않음)", if (picked) ui.text else ui.sub) {
+                item((if (picked) "✓  " else "     ") + rel.trimEnd('/').removePrefix("DCIM/"), "사진·동영상 ${n(k)}개" + if (picked) "" else " · 뺌 (이 폴더로는 제안하지 않음)", if (picked) ui.text else ui.sub) {
                     st.folders = if (picked) folders - rel else folders + rel; build()
                 }
             }.toTypedArray()))
