@@ -852,9 +852,25 @@ static float HeldHeight(const Overall& o) {
     for (int i = 0; i < 3; i++) if (c[i].n > 0) h += HeldCardH(c[i], i, o) + 5;
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     if (o.held > shown) h += 18;
-    return h + 16 + 38 + 10;
+    return h + 18 + 6;
 }
 static int64_t g_heldShownN = 0;   // 카드에 보인 개수 (나머지는 처리 뒤 다시 보임)
+static std::map<std::wstring, uint64_t> g_heldBusy;   // 누른 줄 (엔진이 처리할 때까지 '처리 중', 30초)
+static bool HeldBusy(const std::wstring& k) { auto f = g_heldBusy.find(k); return f != g_heldBusy.end() && GetTickCount64() - f->second < 30000; }
+// 오른쪽 끝에 [지움][되살림] 작은 단추 두 개 — 누르면 바로 처리. 돌려주는 값: 단추들의 왼쪽 끝
+static float HeldBtns(float right, float top, float h, int idDel, int idRes, const wchar_t* delL, const wchar_t* resL, bool resFirst, float fs, const std::wstring& tipDel, const std::wstring& tipRes) {
+    float wd = BtnW(delL, 0, fs, 7), wr = BtnW(resL, 0, fs, 7);
+    Rect rr{right - (resFirst ? wd : 0) - wr - (resFirst ? 3 : 0), top, 0, top + h}; rr.r = rr.l + wr;
+    Rect rd{0, top, 0, top + h};
+    if (resFirst) { rd.l = rr.r + 3; rd.r = rd.l + wd; } else { rd.r = right - wr - 3; rd.l = rd.r - wd; rr.l = right - wr; rr.r = right; }
+    bool hd = g_cv.hover == idDel, hr = g_cv.hover == idRes;
+    g_cv.Fill(rd, hd ? Hex(0xFF3B6FD8) : Hex(0x403B6FD8), 5);
+    g_cv.Fill(rr, hr ? Hex(0xFF2E8B57) : Hex(0x402E8B57), 5);
+    g_cv.Text(delL, rd, hd ? col::White(1) : Hex(0xFFB8CCFF), {fs, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
+    g_cv.Text(resL, rr, hr ? col::White(1) : Hex(0xFFA8E6C4), {fs, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
+    g_cv.AddHit(rd, idDel, tipDel); g_cv.AddHit(rr, idRes, tipRes);
+    return std::min(rd.l, rr.l);
+}
 static std::vector<std::pair<int, int>> g_hlineAt;   // [H_HLINE/H_HEXP + j] → (카드, 묶음 번호)
 static void DrawHeld(Rect r, const Overall& o) {
     g_cv.Fill(r, Hex(0x22F5B544), 12); g_cv.Stroke(r, Hex(0x70F5B544), 12);
@@ -890,9 +906,9 @@ static void DrawHeld(Rect r, const Overall& o) {
     y += 34;
     // 카드
     struct Spec { const wchar_t* title; const wchar_t* why; const wchar_t* delL; const wchar_t* resL; };
-    Spec sp[3] = {{L"✓ 직접 지운 것", L"휴지통·#recycle", L"반대쪽도 지움", L"되살림"},
-                  {L"✓ 옮긴 것", L"같은 파일 찾음", L"옛 자리 지움", L"되살림"},
-                  {L"? 원인 모름", L"어디에도 없음", L"지움", L"되살림"}};
+    Spec sp[3] = {{L"✓ 직접 지운 것", L"휴지통·#recycle", L"", L""},
+                  {L"✓ 옮긴 것", L"다른 폴더에 같은 파일", L"", L""},
+                  {L"? 원인 모름", L"어디에도 없음", L"", L""}};
     for (int i = 0; i < 3; i++) {
         if (c[i].n <= 0) continue;
         bool unk = i == HK_UNK;
@@ -900,25 +916,19 @@ static void DrawHeld(Rect r, const Overall& o) {
         g_cv.Fill(cr, unk ? Hex(0x2EFFB86B) : col::White(0.06f), 9);
         if (unk) g_cv.Stroke(cr, Hex(0x66FFB86B), 9);
         Rect ci2 = cr.inset(10, 7);
-        // 제목 줄: 제목 · 근거 … [지움 | 되살림]
-        float w1 = BtnW(sp[i].delL, 0, 11, 9), w2 = BtnW(sp[i].resL, 0, 11, 9);
-        Rect seg{ci2.r - w1 - w2 - 4, ci2.t, ci2.r, ci2.t + 22};
+        // 제목 줄: 제목 · 근거 …… [이 카드 모두 지움][모두 되살림] (누르면 바로)
         Color tc = unk ? Hex(0xFFFFB86B) : Hex(0xFF9FE3B0);
+        // 단추 글: 이 카드 묶음이 모두 PC에서 사라졌으면 "NAS에서도 지움 / PC에 되살림", 모두 NAS면 그 반대, 섞이면 "모두 …"
+        int onPC = 0, onNas = 0; for (int k : c[i].lineDir) (o.heldDirs[k].second.lostOnPC ? onPC : onNas)++;
+        std::wstring cdel = onNas == 0 ? L"NAS에서도 지움" : onPC == 0 ? L"PC에서도 지움" : L"모두 지움";
+        std::wstring cres = onNas == 0 ? L"PC에 되살림" : onPC == 0 ? L"NAS에 되살림" : L"모두 되살림";
+        float bl = HeldBtns(ci2.r, ci2.t, 22, H_HCARD + i * 2, H_HCARD + i * 2 + 1, cdel.c_str(), cres.c_str(), unk, 11,
+            L"이 카드 전부를 지금 지웁니다 — 아직 남아 있는 쪽에서도 지움 (PC는 휴지통, NAS는 #recycle 로 가서 나중에 되살릴 수 있음)",
+            L"이 카드 전부를 지금 되살립니다 — 사라진 쪽에 다시 만듦");
         std::wstring ttl = sp[i].title + Fmt(L" · %lld", c[i].n);
-        g_cv.Text(ttl, {ci2.l, ci2.t, seg.l - 4, ci2.t + 22}, tc, {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+        g_cv.Text(ttl, {ci2.l, ci2.t, bl - 4, ci2.t + 22}, tc, {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
         float ttw = 14 + 8.6f * (float)ttl.size();
-        g_cv.Text(sp[i].why, {ci2.l + ttw, ci2.t + 1, seg.l - 6, ci2.t + 22}, col::Muted(), {10.5f});
-        g_cv.Fill(seg, Hex(0x40000000), 7);
-        bool del = g_hcDel[i];
-        Rect a{seg.l + 2, seg.t + 2, seg.l + 2 + (unk ? w2 : w1), seg.b - 2}, b{a.r, seg.t + 2, seg.r - 2, seg.b - 2};   // 원인 모름은 '되살림'을 앞에
-        Rect rDel = unk ? b : a, rRes = unk ? a : b;
-        int idDel = H_HCARD + i * 2, idRes = idDel + 1;
-        g_cv.Fill(rDel, del ? Hex(0xFF3B6FD8) : (g_cv.hover == idDel ? col::White(0.1f) : col::White(0)), 5);
-        g_cv.Fill(rRes, !del ? Hex(0xFF2E8B57) : (g_cv.hover == idRes ? col::White(0.1f) : col::White(0)), 5);
-        g_cv.Text(sp[i].delL, rDel, del ? col::White(1) : col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-        g_cv.Text(sp[i].resL, rRes, !del ? col::White(1) : col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-        g_cv.AddHit(rDel, idDel, L"이 카드 전부를 반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle). 줄·파일마다 고른 것은 지웁니다.\n처리는 맨 아래 [이대로 처리]");
-        g_cv.AddHit(rRes, idRes, L"이 카드 전부를 사라진 쪽에 다시 만듭니다. 줄·파일마다 고른 것은 지웁니다.\n처리는 맨 아래 [이대로 처리]");
+        g_cv.Text(sp[i].why, {ci2.l + ttw, ci2.t + 1, bl - 6, ci2.t + 22}, col::Muted(), {10.5f});
         float ly = ci2.t + 25;
         if (HeldCardFolded(c[i], i, o)) { y += HeldCardH(c[i], i, o) + 5; continue; }   // 접힌 카드: 제목 줄만
         for (int k : c[i].lineDir) {
@@ -926,18 +936,13 @@ static void DrawHeld(Rect r, const Overall& o) {
             std::wstring lk = HeldLineKey(o, k) + L"#" + std::to_wstring(i);
             bool open = g_heldOpen == lk, own = HeldOwns(c[i], k);
             int j = (int)g_hlineAt.size(); g_hlineAt.push_back({i, k});
-            int64_t n = HeldLineN(o, i, k), nd = 0, nr = 0; HeldLineCount(o, i, k, nd, nr);
-            // 1줄: ▸ 이름 …… 개수 · 크기 · 쪽   [상태]
-            std::wstring tail = nr == 0 ? L"모두 ✕" : nd == 0 ? L"모두 ↺" : Fmt(L"%lld↺ %lld✕", nr, nd);
-            float tw2 = 14 + 7.2f * (float)tail.size();
-            Rect tr{ci2.r - tw2, ly, ci2.r, ly + 19};
-            if (own || i == HK_MOVE) {
-                int idT = H_HLINE + j;
-                g_cv.Fill(tr, g_cv.hover == idT ? col::White(0.12f) : col::White(0.05f), 5);
-                g_cv.Text(tail, tr, nr == 0 ? Hex(0xFF8AB4FF) : nd == 0 ? Hex(0xFF7FD6A0) : col::Sub(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Center});
-                if (own) g_cv.AddHit(tr, idT, L"이 줄 전부를 지움 ↔ 되살림 으로 바꿉니다 (파일마다 고른 것은 지움)");
-                else g_cv.AddHit(tr, 0, L"원인 모름 묶음 안의 옮긴 것 — 위 카드 단추를 따릅니다. 파일마다는 ▸ 를 눌러 고르세요");
-            }
+            int64_t n = HeldLineN(o, i, k);
+            // 1줄: ▸ 이름 …… 개수 · 크기 · 쪽  [지움][되살림] (누르면 바로)
+            Rect tr{ci2.r, ly, ci2.r, ly + 19};
+            if (HeldBusy(lk)) { tr.l = ci2.r - 60; g_cv.Text(L"처리 중…", tr, col::Muted(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right}); }
+            else if (j < 10) tr.l = HeldBtns(ci2.r, ly, 19, H_HLINE + j * 2, H_HLINE + j * 2 + 1, d.lostOnPC ? L"NAS도 지움" : L"PC도 지움", d.lostOnPC ? L"PC에 되살림" : L"NAS에 되살림", unk, 10.5f,
+                    d.lostOnPC ? L"이 묶음은 PC에서 사라졌습니다 — 지금 NAS에서도 지웁니다 (NAS #recycle 로)" : L"이 묶음은 NAS에서 사라졌습니다 — 지금 PC에서도 지웁니다 (PC 휴지통으로)",
+                    d.lostOnPC ? L"이 묶음을 지금 PC에 다시 만듭니다 (NAS에서 받아 옴)" : L"이 묶음을 지금 NAS에 다시 만듭니다 (PC에서 올림)");
             std::wstring side = d.lostOnPC ? L"PC" : L"NAS";
             int64_t lb = i == HK_MOVE && HeldKind(d) == HK_UNK ? d.movedBytes : i == HK_UNK ? d.bytes - d.movedBytes : d.bytes;
             std::wstring cnt = Fmt(L"%lld · ", n) + (lb > 0 ? SizeText(lb) + L" · " : L"") + side;
@@ -950,7 +955,7 @@ static void DrawHeld(Rect r, const Overall& o) {
             g_cv.Text(cnt, {tr.l - cw - 4, ly + 1, tr.l - 4, ly + 19}, col::Muted(), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
             // 2줄: 근거 · 예시 파일 (누르면 탐색기에서 그 자리)
             std::wstring why;
-            if (i == HK_MOVE) why = d.moved > 0 ? L"→ " + W(d.movedTo) : d.movedOut > 0 ? L"→ 동기화 밖 " + W(d.movedOutTo) : L"'" + W(d.pcName) + L"'에서 " + W(d.pcAct);
+            if (i == HK_MOVE) why = d.moved > 0 ? L"지금 자리: " + W(d.movedTo) : d.movedOut > 0 ? L"지금 자리: 동기화 밖 " + W(d.movedOutTo) : L"'" + W(d.pcName) + L"'에서 " + W(d.pcAct);
             else if (i == HK_DEL) why = d.inBin > 0 ? L"휴지통 " + WhenAgo(d.binAtMs) : d.nasBin > 0 ? L"#recycle " + WhenAgo(d.nasBinAtMs) : d.byPc > 0 ? L"'" + W(d.pcName) + L"'에서 지움 " + WhenAgo(d.pcAtMs) : L"빈 폴더";
             else why = d.lostOnPC ? L"휴지통·다른 자리에 없음" : L"기록·#recycle 에 없음";
             std::wstring smp; for (auto& sm : d.samples) smp += (smp.empty() ? L"" : L", ") + W(sm);
@@ -965,23 +970,18 @@ static void DrawHeld(Rect r, const Overall& o) {
                 Rect box{ci2.l + 10, ly - 2, ci2.r, ly + std::max(1, last - first) * kFileH + 22};
                 g_cv.Fill(box, Hex(0x40000000), 6);
                 float fy = box.t + 2;
-                auto ov = g_fileDel.find(lk);
-                bool base = HeldLineDel(o, i, k);
-                if (g_heldFilesN == 0) { g_cv.Text(L"파일 목록을 아직 모았습니다 — 잠시 뒤 다시 눌러 주세요", {box.l + 8, fy, box.r, fy + kFileH}, col::Muted(), {10.5f}); fy += kFileH; }
+                if (g_heldFilesN == 0) { g_cv.Text(L"파일 목록을 아직 모으는 중입니다 — 잠시 뒤 다시 펼쳐 주세요", {box.l + 8, fy, box.r, fy + kFileH}, col::Muted(), {10.5f}); fy += kFileH; }
                 for (int f = first; f < last; f++) {
                     auto& h = g_heldFiles[f];
-                    bool fd = base; if (ov != g_fileDel.end()) { auto q = ov->second.find(h.p); if (q != ov->second.end()) fd = q->second; }
                     Rect fr{box.l + 6, fy, box.r - 6, fy + kFileH};
-                    int idF = H_HFILE + (f - first);
-                    if (g_cv.hover == idF) g_cv.Fill(fr, col::White(0.07f), 3);
-                    Rect cb{fr.l + 2, fr.t + 4, fr.l + 12, fr.t + 14};
-                    if (fd) g_cv.Fill(cb, Hex(0xFF3B6FD8), 2); else g_cv.Stroke(cb, Hex(0xFF7FD6A0), 2);
                     std::wstring leaf = W(h.p.substr(h.p.find_last_of('/') + 1));
                     const wchar_t* wy = h.why == 'b' ? L"휴지통" : h.why == 'm' ? L"옮김" : h.why == 'o' ? L"밖으로 옮김" : h.why == 'p' ? L"다른 PC" : h.why == 'r' ? L"#recycle" : L"모름";
-                    g_cv.Text(leaf, {fr.l + 18, fr.t, fr.r - 160, fr.b}, fd ? col::Text() : Hex(0xFF9FE3B0), {11});
-                    g_cv.Text(SizeText(h.size) + L" · " + wy, {fr.r - 158, fr.t, fr.r - 44, fr.b}, Hex(0xFF7D838C), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
-                    g_cv.Text(fd ? L"지움" : L"되살림", {fr.r - 42, fr.t, fr.r, fr.b}, fd ? Hex(0xFF8AB4FF) : Hex(0xFF7FD6A0), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
-                    g_cv.AddHit(fr, idF, W(h.p) + L"\n누르면 지움 ↔ 되살림");
+                    float bl2 = fr.r;
+                    if (f - first < 10) bl2 = HeldBtns(fr.r, fr.t + 1, kFileH - 2, H_HFILE + (f - first) * 2, H_HFILE + (f - first) * 2 + 1, L"지움", L"되살림", unk, 10,
+                        W(h.p) + (h.lostOnPC ? L"\n이 파일만 지금 NAS에서도 지웁니다" : L"\n이 파일만 지금 PC에서도 지웁니다"), W(h.p) + (h.lostOnPC ? L"\n이 파일만 지금 PC에 되살립니다" : L"\n이 파일만 지금 NAS에 되살립니다"));
+                    g_cv.Text(leaf, {fr.l + 2, fr.t, bl2 - 120, fr.b}, col::Text(), {11});
+                    g_cv.Text(SizeText(h.size) + L" · " + wy, {bl2 - 118, fr.t, bl2 - 6, fr.b}, Hex(0xFF7D838C), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
+                    g_cv.AddHit({fr.l, fr.t, bl2 - 4, fr.b}, 0, W(h.p), false);
                     fy += kFileH;
                 }
                 // ◂ 9–16 / 3737 ▸
@@ -997,19 +997,33 @@ static void DrawHeld(Rect r, const Overall& o) {
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     g_heldShownN = shown;
     if (o.held > shown) { g_cv.Text(Fmt(L"외 %lld개는 이것을 처리한 뒤 다시 보여 드립니다", o.held - shown), {in.l, y, in.r, y + 16}, col::Muted(), {10.5f}); y += 18; }
-    g_cv.Text(L"▸ 파일마다 고르기 · ↺ 되살림 · ✕ 지움 (휴지통·#recycle 에서 되살릴 수 있음)", {in.l, y, in.r, y + 16}, Hex(0xFF7D838C), {10.5f});
-    y += 18;
-    int64_t nd = 0, nr = 0;
-    HeldTotals(o, c, nd, nr);
-    std::wstring go = L"이대로 처리";
-    if (nd) go += Fmt(L" · 지움 %lld", nd);
-    if (nr) go += Fmt(L" · 되살림 %lld", nr);
-    float wl = BtnW(L"목록 보기", 0xE8FD, 11, 9);
-    Btn(H_HELDLIST, {in.l, y + 1, in.l + wl, y + 37}, L"목록 보기", 0xE8FD, L"지워지려는 파일·폴더 전체 목록을 메모장으로 엽니다.", 0, 11);
-    Rect gr{in.l + wl + 6, y + 1, in.r, y + 37};
-    g_cv.Fill(gr, g_cv.hover == H_HAPPLY ? Hex(0xFF4A7FE8) : Hex(0xFF3B6FD8), 9);
-    g_cv.Text(go, gr, col::White(1), {13, DWRITE_FONT_WEIGHT_SEMI_BOLD, ui::Center});
-    g_cv.AddHit(gr, H_HAPPLY, L"고른 대로 한 번에 처리합니다.\n지운 것은 PC 휴지통·NAS #recycle 에서 되살릴 수 있습니다.");
+    g_cv.Text(L"▸ 를 누르면 파일마다 · 누르면 바로 처리 (지운 것은 휴지통·#recycle 에서 되살림)", {in.l, y, in.r - 64, y + 16}, Hex(0xFF7D838C), {10.5f});
+    Rect lr{in.r - 62, y, in.r, y + 16};
+    g_cv.Text(L"전체 목록", lr, g_cv.hover == H_HELDLIST ? col::Text() : Hex(0xFF8AB4FF), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
+    g_cv.AddHit(lr, H_HELDLIST, L"지워지려는 파일·폴더 전체 목록을 메모장으로 엽니다");
+}
+
+// ---------- 누르면 바로 처리: 카드 전부 / 묶음 하나 / 파일 하나 ----------
+// 원인 모름을 지울 때만 한 번 묻습니다 (휴지통이나 다른 자리에서 찾지 못한 것)
+static bool HeldAskUnknown(int64_t n) {
+    if (n <= 0) return true;
+    std::wstring m = Fmt(L"원인을 모르는 %lld개를 지웁니다.\n휴지통이나 다른 자리에서 찾지 못한 파일들입니다.\n(PC는 휴지통, NAS는 #recycle 로 가서 나중에 되살릴 수 있습니다)\n\n지울까요?", n);
+    return MessageBoxW(g_pop, m.c_str(), L"Mydrive · 확인", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) == IDOK;
+}
+// 묶음 하나(카드 card 의 줄 k)를 지우거나 되살림. 원인 모름 묶음 안의 옮긴 것(옮김 카드의 줄)은 그 파일만
+static int64_t HeldDoLine(const Overall& o, const HeldCard c[3], int card, int k, bool del) {
+    auto& [ci, d] = o.heldDirs[k];
+    if (ci >= (int)g_engines.size()) return 0;
+    g_heldBusy[HeldLineKey(o, k) + L"#" + std::to_wstring(card)] = GetTickCount64();
+    if (g_heldDemo) return HeldLineN(o, card, k);
+    if (HeldOwns(c[card], k)) {
+        if (del) g_engines[ci]->ConfirmDir(d.rel, d.lostOnPC); else g_engines[ci]->RestoreDir(d.rel, d.lostOnPC);
+        return HeldLineN(o, card, k);
+    }
+    std::vector<std::pair<std::string, bool>> v;
+    for (auto& h : g_engines[ci]->HeldItems(d.rel, d.lostOnPC)) if (h.why == 'm') v.push_back({h.p, h.lostOnPC});
+    if (del) g_engines[ci]->ConfirmPaths(v); else g_engines[ci]->RestorePaths(v);
+    return (int64_t)v.size();
 }
 
 // 최근 작업 목록 (오른쪽에 시각, 마우스를 올리면 복사 버튼)
@@ -1940,21 +1954,24 @@ static void OnClick(int id) {
         int k = id - H_CONNPAUSE;
         if (g_engines[k]->Paused()) PauseConn(k, 0); else ConnMenu(k, false);
     }
-    else if (id >= H_HCARD && id < H_HCARD + 6) {   // 카드 단추: 그 카드의 줄·파일을 모두 한꺼번에
-        int card = (id - H_HCARD) / 2;
-        g_hcDel[card] = (id - H_HCARD) % 2 == 0;
-        std::wstring suf = L"#" + std::to_wstring(card);
-        for (auto it = g_lineDel.begin(); it != g_lineDel.end();) it = it->first.size() > suf.size() && it->first.compare(it->first.size() - suf.size(), suf.size(), suf) == 0 ? g_lineDel.erase(it) : std::next(it);
-        for (auto it = g_fileDel.begin(); it != g_fileDel.end();) it = it->first.size() > suf.size() && it->first.compare(it->first.size() - suf.size(), suf.size(), suf) == 0 ? g_fileDel.erase(it) : std::next(it);
+    else if (id >= H_HCARD && id < H_HCARD + 6) {   // 카드 단추: 그 카드 전부를 바로
+        int card = (id - H_HCARD) / 2; bool del = (id - H_HCARD) % 2 == 0;
+        Overall o = GetOverall(); HeldCard c[3]; HeldCards(o, c);
+        if (del && card == HK_UNK && !HeldAskUnknown(c[HK_UNK].n)) return;
+        int64_t n = 0;
+        for (int k : c[card].lineDir) if (k < (int)o.heldDirs.size()) n += HeldDoLine(o, c, card, k, del);
+        AddAlert(A_CONFIRM, Fmt(del ? L"%lld개 지움 — 남아 있던 쪽에서도 지웠습니다" : L"%lld개 되살림 — 사라진 쪽에 다시 만듭니다", n) + (g_heldDemo ? L" (화면 시험: 실제로는 안 함)" : L""));
+        g_heldOpen.clear();
     }
-    else if (id >= H_HLINE && id < H_HLINE + 20 && id - H_HLINE < (int)g_hlineAt.size()) {   // 줄 상태: 이 줄 전부를 지움 ↔ 되살림
-        Overall o = GetOverall();
-        auto [card, k] = g_hlineAt[id - H_HLINE];
+    else if (id >= H_HLINE && id < H_HLINE + 20 && (id - H_HLINE) / 2 < (int)g_hlineAt.size()) {   // 묶음 단추: 그 묶음만 바로
+        bool del = (id - H_HLINE) % 2 == 0;
+        Overall o = GetOverall(); HeldCard c[3]; HeldCards(o, c);
+        auto [card, k] = g_hlineAt[(id - H_HLINE) / 2];
         if (k < (int)o.heldDirs.size()) {
-            std::wstring lk = HeldLineKey(o, k) + L"#" + std::to_wstring(card);
-            int64_t nd = 0, nr = 0; HeldLineCount(o, card, k, nd, nr);
-            g_lineDel[lk] = nd == 0;   // 모두 되살림이면 → 모두 지움, 아니면 → 모두 되살림
-            g_fileDel.erase(lk);
+            if (del && card == HK_UNK && !HeldAskUnknown(HeldLineN(o, card, k))) return;
+            int64_t n = HeldDoLine(o, c, card, k, del);
+            AddAlert(A_CONFIRM, Fmt(del ? L"%lld개 지움: " : L"%lld개 되살림: ", n) + HeldShort(o.heldDirs[k].second, o.heldDirs[k].first) + (g_heldDemo ? L" (화면 시험)" : L""));
+            if (g_heldOpen == HeldLineKey(o, k) + L"#" + std::to_wstring(card)) g_heldOpen.clear();
         }
     }
     else if (id >= H_HEXP && id < H_HEXP + 20 && id - H_HEXP < (int)g_hlineAt.size()) {   // ▸ 파일 펼치기 / 접기
@@ -1967,21 +1984,22 @@ static void OnClick(int id) {
         }
     }
     else if (id == H_HPAGE || id == H_HPAGE + 1) {
-        g_heldPage = std::clamp(g_heldPage + (id == H_HPAGE ? -1 : 1), 0, std::max(0, (g_heldFilesN - 1) / kFilesPage));
+        g_heldPage = std::clamp(g_heldPage + (id == H_HPAGE ? -1 : 1), 0, std::max(0, (g_heldFilesN - 1) / std::max(1, kFilesPage)));
     }
-    else if (id >= H_HFILE && id < H_HFILE + kFilesPage && !g_heldOpen.empty()) {   // 파일 하나: 지움 ↔ 되살림
-        int f = g_heldPage * kFilesPage + (id - H_HFILE);
+    else if (id >= H_HFILE && id < H_HFILE + 20 && !g_heldOpen.empty()) {   // 파일 단추: 그 파일만 바로
+        bool del = (id - H_HFILE) % 2 == 0;
+        int f = g_heldPage * kFilesPage + (id - H_HFILE) / 2;
         if (f < g_heldFilesN) {
             Overall o = GetOverall();
+            Engine::HeldItem h = g_heldFiles[f];
             for (auto& [card, k] : g_hlineAt) {
                 if (k >= (int)o.heldDirs.size() || HeldLineKey(o, k) + L"#" + std::to_wstring(card) != g_heldOpen) continue;
-                bool base = HeldLineDel(o, card, k);
-                auto& m = g_fileDel[g_heldOpen];
-                auto q = m.find(g_heldFiles[f].p);
-                bool cur = q != m.end() ? q->second : base;
-                if (!cur == base) m.erase(g_heldFiles[f].p); else m[g_heldFiles[f].p] = !cur;
+                int ci = o.heldDirs[k].first;
+                if (!g_heldDemo && ci < (int)g_engines.size()) { if (del) g_engines[ci]->ConfirmPaths({{h.p, h.lostOnPC}}); else g_engines[ci]->RestorePaths({{h.p, h.lostOnPC}}); }
                 break;
             }
+            g_heldFiles.erase(g_heldFiles.begin() + f); g_heldFilesN--;   // 목록에서 바로 뺌 (엔진은 다음 번에 처리)
+            AddAlert(A_CONFIRM, std::wstring(del ? L"지움: " : L"되살림: ") + W(h.p.substr(h.p.find_last_of('/') + 1)) + (g_heldDemo ? L" (화면 시험)" : L""));
         }
     }
     else if (id == H_HAPPLY) {
