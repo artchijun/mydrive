@@ -616,7 +616,7 @@ static void DrawNow(Rect r, const Overall& o) {
         if (f > 0) g_cv.Fill({bar.l, bar.t, bar.l + bar.w() * f, bar.b}, tc, 1.5f);
         std::wstring sz = SizeText(t.done) + L" / " + SizeText(t.total);
         float sw = g_cv.TextWidth(sz, {10.5f});
-        g_cv.Text(dir, {in.l + 22, y + 27, in.r - sw - 10, y + 41}, col::Sub(), {10.5f});
+        g_cv.Text(dir, {in.l + 22, y + 27, in.r - cb - 6 - sw - 8, y + 41}, col::Sub(), {10.5f});
         g_cv.Text(sz, {in.r - cb - 6 - sw, y + 27, in.r - cb - 6, y + 41}, col::Muted(), {10.5f});
         g_cv.AddHit({in.l, y, in.r - cb - 4, y + 42}, H_XFER + k, dir + L"\\" + leaf + L"\n두 번 눌러 열기 · 오른쪽 클릭 메뉴");
         Btn(H_XCANCEL + k, {in.r - cb, y + 6, in.r, y + 32}, L"", 0xE711,
