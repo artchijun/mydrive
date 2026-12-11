@@ -420,6 +420,8 @@ static std::map<std::wstring, StuckMark> g_stuckMarks;
 static int64_t g_prevHeld = 0;
 static bool g_hcDel[3] = {true, true, false};
 static std::map<std::wstring, bool> g_lineDel;   // 묶음(연결|폴더|방향)마다 따로 고른 것 — 없으면 카드의 선택을 따름   // 삭제 보류 카드마다 지우기(true)/되살리기(false). 권장: 지움·옮김은 지우기, 원인 모름은 되살리기
+static std::map<std::wstring, std::map<std::string, bool>> g_fileDel;   // 파일마다 따로 고른 것: [줄 키#카드] → (경로 → 지움?)
+static std::wstring g_heldOpen;   // 펼친 줄 (줄 키#카드), 하나만
 static bool g_prevOffline = false;
 static void WatchAlerts(const Overall& o) {
     uint64_t now = GetTickCount64();
@@ -794,8 +796,6 @@ static bool HeldLineDel(const Overall& o, int card, int k) {
     return it != g_lineDel.end() ? it->second : g_hcDel[card];
 }
 // 파일마다 따로 고른 것: [줄 키#카드] → (경로 → 지움?)
-static std::map<std::wstring, std::map<std::string, bool>> g_fileDel;
-static std::wstring g_heldOpen;   // 펼친 줄 (줄 키#카드), 하나만
 static int g_heldPage = 0;
 static std::vector<Engine::HeldItem> g_heldFiles;   // 펼친 줄의 파일 (그 카드에 속한 것만)
 static int g_heldFilesN = 0;
