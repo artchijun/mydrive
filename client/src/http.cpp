@@ -216,6 +216,7 @@ Resp Http::MultiGet(const std::string& path, const std::map<std::string, std::st
                 if (blk.empty()) return true;
                 if (!put(bstart, blk.data(), blk.size())) { flushFail = true; return false; }
                 { std::lock_guard<std::mutex> g(mu); got.push_back({bstart, bstart + (int64_t)blk.size()}); segs[si].pos = bstart + (int64_t)blk.size(); }
+                if (progress) *progress += (int64_t)blk.size();   // 실제로 넘겨준 양만 (조각 경계에서 버린 것은 빼고)
                 bstart += (int64_t)blk.size(); blk.clear();
                 return true;
             };
@@ -231,7 +232,7 @@ Resp Http::MultiGet(const std::string& path, const std::map<std::string, std::st
                 }
                 int64_t end; { std::lock_guard<std::mutex> g(mu); end = segs[si].end; }
                 return bstart + (int64_t)blk.size() < end;   // 내 조각을 다 받았으면 연결을 닫음
-            }, progress, end0);
+            }, nullptr, end0);
             if (!flushFail) flush();
             {
                 std::lock_guard<std::mutex> g(mu);
