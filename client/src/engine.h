@@ -206,7 +206,7 @@ private:
     void CloudStop();
     void InSync(const std::string& p, bool d);
     bool Placeholder(const Job& j);
-    bool CloudFetch(const std::wstring& abs, int64_t off, const std::function<bool(const char*, size_t)>& sink);
+    bool CloudFetch(const std::wstring& abs, int64_t off, int64_t total, const std::function<bool(int64_t, const char*, size_t)>& put);
     uint8_t ParentPin(const std::string& p) const;
     std::map<std::string, LocalE> local_;
     std::vector<std::string> exclPlain_;

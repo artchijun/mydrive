@@ -39,9 +39,19 @@ public:
     // 받아서 로컬 파일(임시)에 씀
     Resp Download(const std::string& path, const std::map<std::string, std::string>& q, const std::wstring& outFile,
                   std::atomic<int64_t>* progress = nullptr);
-    // offset 부터 끝까지 받아 sink 로 넘김 (탐색기에서 온라인 전용 파일을 열 때). sink 가 false 면 멈춤
+    // offset 부터 끝까지(end>=0 이면 end 직전까지) 받아 sink 로 넘김. sink 가 false 면 멈춤. r.entryHdr 에 파일 판
     Resp Stream(const std::string& path, const std::map<std::string, std::string>& q, int64_t offset,
-                const std::function<bool(const char*, size_t)>& sink, std::atomic<int64_t>* progress = nullptr);
+                const std::function<bool(const char*, size_t)>& sink, std::atomic<int64_t>* progress = nullptr, int64_t end = -1);
+    // 나눠 받기 (Prism 방식): todo 구간들을 연결 여러 개로 함께 받음.
+    //   - 처음엔 구간을 연결 수만큼 고르게 나눔. todo[0] 의 첫 조각이 맨 먼저 (여는 프로그램이 읽는 자리)
+    //   - 자기 조각을 끝낸 연결은 남은 가장 큰 조각의 뒤쪽 절반을 넘겨받음 (느린 연결 하나에 끝이 늘어지지 않게)
+    //   - put(위치, 데이터, 길이): 여러 스레드에서 불림. 위치는 늘 4 KB 경계, 길이도 4 KB 배수 (파일 끝 조각만 예외)
+    //   - 연결마다 받은 판(X-Mydrive-Entry)이 다르면(받는 사이 NAS 파일이 바뀜) 실패
+    //   - done: 실제로 넘겨준 구간들 (끊겼을 때 이어 받기용)
+    struct Span { int64_t a, b; };
+    Resp MultiGet(const std::string& path, const std::map<std::string, std::string>& q, std::vector<Span> todo, int64_t total,
+                  int maxConn, const std::function<bool(int64_t, const char*, size_t)>& put,
+                  std::atomic<int64_t>* progress, const std::atomic<bool>* stop, std::vector<Span>* done = nullptr);
     // off 부터 len 바이트만 받아 out 에 (웹드라이브: 파일을 연 프로그램이 읽는 조각만)
     Resp Range(const std::string& path, const std::map<std::string, std::string>& q, int64_t off, int64_t len, std::string& out);
     std::atomic<bool> cancel{false};

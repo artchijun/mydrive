@@ -12,6 +12,8 @@
 #include <thread>
 #include <mutex>
 #include <map>
+#include <vector>
+#include <algorithm>
 #include <winrt/Windows.Foundation.h>
 #include <winrt/Windows.Foundation.Collections.h>
 #include <winrt/Windows.Storage.h>
@@ -226,7 +228,9 @@ bool Register(const std::wstring& id, const std::wstring& path, const std::wstri
             info.Path(winrt::Windows::Storage::StorageFolder::GetFolderFromPathAsync(Plain(path)).get());
             info.DisplayNameResource(display);
             info.IconResource(icon);
-            info.HydrationPolicy(StorageProviderHydrationPolicy::Full);
+            // Progressive: 프로그램이 읽는 자리가 오면 바로 읽기를 끝내 주고 나머지는 뒤에서 받음
+            //   (영상은 앞부분이 오자마자 재생·건너뛴 자리부터, PDF 는 리더가 찾는 부분부터) — Full 은 다 받을 때까지 기다렸음
+            info.HydrationPolicy(StorageProviderHydrationPolicy::Progressive);
             info.HydrationPolicyModifier(StorageProviderHydrationPolicyModifier::AutoDehydrationAllowed);
             info.PopulationPolicy(StorageProviderPopulationPolicy::AlwaysFull);
             info.InSyncPolicy(StorageProviderInSyncPolicy::Default);
@@ -360,29 +364,22 @@ static void CALLBACK OnFetchData(const CF_CALLBACK_INFO* ci, const CF_CALLBACK_P
     int64_t off = cp->FetchData.RequiredFileOffset.QuadPart, total = ci->FileSize.QuadPart;
     std::wstring abs = std::wstring(ci->VolumeDosName) + ci->NormalizedPath;
     if (!f) { Transfer(ci, (NTSTATUS)0xC0000001L /*STATUS_UNSUCCESSFUL*/, nullptr, off, cp->FetchData.RequiredLength.QuadPart); return; }
-    // 1 MB 씩 (4 KB 경계) 넘겨줌. 마지막 조각만 짧아도 됨.
-    const size_t CH = 1 << 20;
-    std::vector<char> buf; buf.reserve(CH);
-    int64_t pos = off;
-    bool sent = true;   // 넘겨주기가 거절되면(취소·파일 바뀜) 받기를 멈춤
-    bool ok = f(abs, off, [&](const char* p, size_t n) {
-        while (n) {
-            if (pos + (int64_t)buf.size() + (int64_t)n > total) n = (size_t)std::max<int64_t>(0, total - pos - (int64_t)buf.size());   // 파일 크기를 넘는 부분은 버림
-            if (!n) break;
-            size_t k = std::min(n, CH - buf.size());
-            buf.insert(buf.end(), p, p + k); p += k; n -= k;
-            if (buf.size() == CH) {
-                sent = SUCCEEDED(Transfer(ci, 0 /*STATUS_SUCCESS*/, buf.data(), pos, (int64_t)buf.size()));
-                pos += buf.size(); buf.clear();
-                if (!sent) return false;
-            }
-        }
-        return pos + (int64_t)buf.size() < total;   // 끝까지 받았으면 멈춤
+    // 넘겨주기: 여러 연결이 서로 다른 자리를 동시에 넘김 (위치는 4 KB 경계, 길이도 4 KB 배수 — 파일 끝 조각만 예외).
+    //   off 부터 받는 조각이 맨 먼저라 여는 프로그램이 읽는 자리가 먼저 옴. 넘긴 구간을 적어 두고 꼭 필요한 부분이 빠졌는지 봄
+    std::mutex mu; std::vector<std::pair<int64_t, int64_t>> sent;
+    bool ok = f(abs, off, total, [&](int64_t at, const char* p, size_t n) -> bool {
+        if (at >= total) return false;
+        if (at + (int64_t)n > total) n = (size_t)(total - at);
+        if (FAILED(Transfer(ci, 0 /*STATUS_SUCCESS*/, p, at, (int64_t)n))) return false;   // 거절(취소·파일 바뀜): 그 연결은 멈춤
+        std::lock_guard<std::mutex> g(mu); sent.push_back({at, at + (int64_t)n});
+        return true;
     });
-    if (sent && !buf.empty()) { sent = SUCCEEDED(Transfer(ci, 0, buf.data(), pos, (int64_t)buf.size())); pos += buf.size(); buf.clear(); }
-    // 꼭 필요한 부분을 못 넘겼으면 실패를 알림 (여는 프로그램이 오류를 받음)
+    // 꼭 필요한 부분(off ~ off+RequiredLength)을 다 넘기지 못했으면 실패를 알림 (여는 프로그램이 오류를 받음)
     int64_t reqEnd = std::min(total, off + cp->FetchData.RequiredLength.QuadPart);
-    if (sent && pos < reqEnd) Transfer(ci, (NTSTATUS)0xC000CF0FL /*STATUS_CLOUD_FILE_UNSUCCESSFUL*/, nullptr, pos, reqEnd - pos);
+    std::sort(sent.begin(), sent.end());
+    int64_t cov = off;
+    for (auto& s : sent) { if (s.first > cov) break; cov = std::max(cov, s.second); }
+    if (cov < reqEnd) Transfer(ci, (NTSTATUS)0xC000CF0FL /*STATUS_CLOUD_FILE_UNSUCCESSFUL*/, nullptr, cov, reqEnd - cov);
     (void)ok;
 }
 static void CALLBACK OnCancelFetch(const CF_CALLBACK_INFO*, const CF_CALLBACK_PARAMETERS*) {}

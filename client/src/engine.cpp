@@ -605,15 +605,97 @@ int Engine::UploadBatch(const std::vector<const Job*>& jobs, bool& fallback) {
     return okN;
 }
 
+// 큰 파일 나눠 받기 (32 MB 이상): 연결 여러 개로 임시 파일의 제자리에 바로 씀 (희소 파일이라 합치는 단계 없음).
+//   끊기면 디스크에 쓴 구간만 .parts 에 적어 두고, 다음에 NAS 파일이 그대로면 남은 구간만 받음
+static const int64_t kSplitMin = 32LL << 20;
+static Resp SplitGet(Http& http, const std::string& root, const std::string& p, const RemoteE& r, const std::wstring& tmp,
+                     std::atomic<int64_t>* progress, const std::atomic<bool>* stop) {
+    char want[96]; snprintf(want, sizeof want, "%lld:%lld:%llu", (long long)r.s, (long long)r.m, (unsigned long long)r.i);
+    std::wstring parts = tmp + L".parts";
+    std::vector<Http::Span> done;
+    {   // 이어 받기: 같은 판이고 임시 파일 크기가 맞으면 받은 구간을 믿음
+        FILE* fp = _wfopen(parts.c_str(), L"rb");
+        WIN32_FILE_ATTRIBUTE_DATA fa{};
+        bool ok = false;
+        if (fp) {
+            char line[128] = {};
+            if (fgets(line, sizeof line, fp)) { line[strcspn(line, "\r\n")] = 0; ok = strcmp(line, want) == 0; }
+            long long a, b;
+            while (ok && fscanf(fp, "%lld %lld", &a, &b) == 2) if (b > a) done.push_back({a, b});
+            fclose(fp);
+        }
+        if (ok && GetFileAttributesExW(tmp.c_str(), GetFileExInfoStandard, &fa) && (((int64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow) == r.s) {}
+        else { done.clear(); DeleteFileW(tmp.c_str()); DeleteFileW(parts.c_str()); }
+    }
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS, FILE_ATTRIBUTE_HIDDEN, nullptr);
+    Resp res;
+    if (h == INVALID_HANDLE_VALUE) { res.error = "임시 파일을 만들 수 없음"; return res; }
+    if (done.empty()) {   // 새로: 희소 파일로 크기만 잡아 둠 (아무 위치에나 바로 써도 앞을 0 으로 채우지 않음)
+        DWORD br = 0; DeviceIoControl(h, FSCTL_SET_SPARSE, nullptr, 0, nullptr, 0, &br, nullptr);
+        LARGE_INTEGER sz; sz.QuadPart = r.s; SetFilePointerEx(h, sz, nullptr, FILE_BEGIN); SetEndOfFile(h);
+    }
+    // 받을 구간 = 전체에서 받은 구간을 뺀 나머지
+    std::sort(done.begin(), done.end(), [](const Http::Span& x, const Http::Span& y) { return x.a < y.a; });
+    std::vector<Http::Span> todo; int64_t at = 0;
+    for (auto& d : done) { if (d.a > at) todo.push_back({at, d.a}); at = std::max(at, d.b); }
+    if (at < r.s) todo.push_back({at, r.s});
+    int64_t have = r.s; for (auto& t : todo) have -= t.b - t.a;
+    if (progress) *progress += have;
+    std::mutex wmu; std::vector<Http::Span> wrote = done; uint64_t lastSave = GetTickCount64(); bool werr = false;
+    auto save = [&]() {   // 디스크에 실제로 쓴 뒤에만 적음 (꺼져도 적힌 구간은 믿을 수 있게)
+        FlushFileBuffers(h);
+        if (FILE* fp = _wfopen(parts.c_str(), L"wb")) {
+            fprintf(fp, "%s\n", want);
+            for (auto& w : wrote) fprintf(fp, "%lld %lld\n", (long long)w.a, (long long)w.b);
+            fclose(fp);
+            SetFileAttributesW(parts.c_str(), FILE_ATTRIBUTE_HIDDEN);
+        }
+    };
+    if (!todo.empty())
+        res = http.MultiGet("/v1/file", {{"root", root}, {"path", p}}, todo, r.s, 8, [&](int64_t off, const char* d, size_t n) -> bool {
+            OVERLAPPED ov{}; ov.Offset = (DWORD)off; ov.OffsetHigh = (DWORD)(off >> 32);
+            DWORD w = 0;
+            if (!WriteFile(h, d, (DWORD)n, &w, &ov) || w != n) { std::lock_guard<std::mutex> g(wmu); werr = true; return false; }
+            std::lock_guard<std::mutex> g(wmu);
+            wrote.push_back({off, off + (int64_t)n});
+            if (GetTickCount64() - lastSave > 5000) { lastSave = GetTickCount64(); save(); }
+            return true;
+        }, progress, stop);
+    else { res.status = 206; res.entryHdr = want; }
+    bool ok = res.ok() && (res.entryHdr.empty() || res.entryHdr == want);
+    if (ok) {
+        FILE_SET_SPARSE_BUFFER sp{FALSE}; DWORD br = 0;
+        DeviceIoControl(h, FSCTL_SET_SPARSE, &sp, sizeof sp, nullptr, 0, &br, nullptr);   // 다 채웠으니 보통 파일로
+        CloseHandle(h);
+        DeleteFileW(parts.c_str());
+        res.status = 200;
+        if (res.entryHdr.empty()) res.entryHdr = want;
+        return res;
+    }
+    if (res.ok() || res.error == "받는 사이 NAS 파일이 바뀜") {   // 판이 다름: 받은 것을 버리고 다음 차례에 새로
+        CloseHandle(h); DeleteFileW(tmp.c_str()); DeleteFileW(parts.c_str());
+        res.status = 0; res.error = "받는 사이 NAS 파일이 바뀜";
+        return res;
+    }
+    { std::lock_guard<std::mutex> g(wmu); save(); }   // 끊김·취소: 받은 데까지 적어 두고 다음에 이어서
+    CloseHandle(h);
+    if (werr) res.error = "임시 파일에 쓰지 못함 (디스크 공간?)";
+    return res;
+}
+
 bool Engine::Download(const std::string& p, const RemoteE& r, const BaseE* b) {
     std::wstring dst = Abs(cfg_.localRoot, p);
     std::string par = Parent(p);
     if (!par.empty()) { LocalE pd; if (!StatLocal(par, pd)) SHCreateDirectoryExW(nullptr, Abs(cfg_.localRoot, par).c_str() + 4, nullptr); }
-    wchar_t rnd[16]; swprintf(rnd, 16, L"%08x", GetTickCount() ^ GetCurrentThreadId());
+    wchar_t rnd[24];
+    bool split = r.s >= kSplitMin;
+    if (split) swprintf(rnd, 24, L"part-%016llx", (unsigned long long)std::hash<std::string>{}(p));   // 이어 받을 수 있게 늘 같은 이름
+    else swprintf(rnd, 24, L"%08x", GetTickCount() ^ GetCurrentThreadId());
     std::wstring tmp = Abs(cfg_.localRoot, par.empty() ? ".mydrive-tmp-" + U(rnd) : par + "/.mydrive-tmp-" + U(rnd));
     auto xs = BeginXfer(p, false, r.s, r.s, r.m);
     t_xferStop = &xs->cancel;
-    Resp res = http_.Download("/v1/file", {{"root", cfg_.name}, {"path", p}}, tmp, &xs->done);
+    Resp res = split ? SplitGet(http_, cfg_.name, p, r, tmp, &xs->done, &xs->cancel)
+                     : http_.Download("/v1/file", {{"root", cfg_.name}, {"path", p}}, tmp, &xs->done);
     t_xferStop = nullptr;
     EndXfer(p);
     if (xs->cancel) { Event("⏹ 취소함", p, "받기 — NAS 파일이 바뀌거나 [지금 동기화]를 누르면 다시 맞춤"); return false; }
@@ -2130,23 +2212,22 @@ bool Engine::Placeholder(const Job& j) {
 }
 
 // 탐색기(또는 다른 프로그램)가 온라인 전용 파일을 열 때: NAS 에서 받아 바로 넘겨줌
-bool Engine::CloudFetch(const std::wstring& abs, int64_t off, const std::function<bool(const char*, size_t)>& sink) {
+bool Engine::CloudFetch(const std::wstring& abs, int64_t off, int64_t total, const std::function<bool(int64_t, const char*, size_t)>& put) {
     std::wstring root = PlainRoot(cfg_.localRoot);
     if (abs.size() <= root.size() + 1 || _wcsnicmp(abs.c_str(), root.c_str(), root.size()) != 0 || abs[root.size()] != L'\\') return false;
     std::wstring rw = abs.substr(root.size() + 1);
     for (auto& c : rw) if (c == L'\\') c = L'/';
     std::string p = U(rw);
-    int64_t total = 0;
-    WIN32_FILE_ATTRIBUTE_DATA fa{};
-    if (GetFileAttributesExW(abs.c_str(), GetFileExInfoStandard, &fa)) total = ((int64_t)fa.nFileSizeHigh << 32) | fa.nFileSizeLow;
     NoteOpened(p);
     auto xs = BeginXfer(p, false, total);
     xs->done = off;
-    Resp res = fetch_.Stream("/v1/file", {{"root", cfg_.name}, {"path", p}}, off, sink, &xs->done);
+    // 남은 양이 크면 연결 여러 개로 (첫 조각은 off 부터 — 여는 프로그램이 읽는 자리), 작으면 하나로
+    int conn = total - off >= kSplitMin ? 6 : 1;
+    Resp res = fetch_.MultiGet("/v1/file", {{"root", cfg_.name}, {"path", p}}, {{off, total}}, total, conn, put, &xs->done, &xs->cancel);
     EndXfer(p);
     std::string who = U(cloud::FetchRequester()); if (who.empty()) who = "?";
     if (!res.ok()) { Event("받기 실패", p, "열 때 받기 — " + who + " — " + (res.error.empty() ? std::to_string(res.status) : res.error)); return false; }
-    if (off == 0) { stats.down++; Event("↓ 받음", p, std::to_string(total) + " B · 열 때 받기 — " + who); }
+    if (off == 0) { stats.down++; Event("↓ 받음", p, std::to_string(total) + " B · 열 때 받기 — " + who + (conn > 1 ? " · 나눠 받음" : "")); }
     return true;
 }
 
@@ -2170,7 +2251,7 @@ void Engine::CloudStart() {
             return;
         }
     }
-    if (!cloud::Connect(root, [this](const std::wstring& a, int64_t o, const std::function<bool(const char*, size_t)>& s) { return CloudFetch(a, o, s); }, cc_)) {
+    if (!cloud::Connect(root, [this](const std::wstring& a, int64_t o, int64_t t, const std::function<bool(int64_t, const char*, size_t)>& s) { return CloudFetch(a, o, t, s); }, cc_)) {
         Event("탐색기 연동 실패", cfg_.name, "연결할 수 없음 — 보통 동기화로 계속");
         unregister_ = false;
         return;

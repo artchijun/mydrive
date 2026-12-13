@@ -1,5 +1,6 @@
 #include "http.h"
 #include <algorithm>
+#include <thread>
 #pragma comment(lib, "winhttp.lib")
 
 namespace md {
@@ -129,12 +130,12 @@ Resp Http::Finish(HINTERNET h, HANDLE outFile, std::atomic<int64_t>* progress) {
 }
 
 Resp Http::Stream(const std::string& path, const std::map<std::string, std::string>& q, int64_t offset,
-                  const std::function<bool(const char*, size_t)>& sink, std::atomic<int64_t>* progress) {
+                  const std::function<bool(const char*, size_t)>& sink, std::atomic<int64_t>* progress, int64_t end) {
     Resp r;
     HINTERNET h = Open(L"GET", path, q, 120);
     if (!h) { r.error = ErrText(GetLastError()); return r; }
-    if (offset > 0) {
-        std::wstring rg = L"Range: bytes=" + std::to_wstring(offset) + L"-\r\n";
+    if (offset > 0 || end >= 0) {
+        std::wstring rg = L"Range: bytes=" + std::to_wstring(offset) + L"-" + (end >= 0 ? std::to_wstring(end - 1) : std::wstring()) + L"\r\n";
         WinHttpAddRequestHeaders(h, rg.c_str(), (DWORD)-1, WINHTTP_ADDREQ_FLAG_ADD | WINHTTP_ADDREQ_FLAG_REPLACE);
     }
     // 압축하면 위치가 어긋나므로 받는 쪽 풀기를 끄고, 압축하지 말라고 요청
@@ -146,7 +147,8 @@ Resp Http::Stream(const std::string& path, const std::map<std::string, std::stri
     DWORD st = 0, sz = sizeof st;
     WinHttpQueryHeaders(h, WINHTTP_QUERY_STATUS_CODE | WINHTTP_QUERY_FLAG_NUMBER, nullptr, &st, &sz, nullptr);
     r.status = (int)st;
-    if (!r.ok() || (offset > 0 && st != 206)) { if (r.ok()) { r.status = 0; r.error = "서버가 이어받기를 지원하지 않음"; } Close(h); return r; }
+    { wchar_t eh[128]; DWORD ehl = sizeof eh; if (WinHttpQueryHeaders(h, WINHTTP_QUERY_CUSTOM, L"X-Mydrive-Entry", eh, &ehl, nullptr)) r.entryHdr = U(eh); }
+    if (!r.ok() || ((offset > 0 || end >= 0) && st != 206)) { if (r.ok()) { r.status = 0; r.error = "서버가 이어받기를 지원하지 않음"; } Close(h); return r; }
     std::vector<char> buf(1 << 20);
     for (;;) {
         if (cancel) { r.status = 0; r.error = "취소됨"; break; }
@@ -159,6 +161,108 @@ Resp Http::Stream(const std::string& path, const std::map<std::string, std::stri
     }
     Close(h);
     return r;
+}
+
+// ---------------------------------------------------------------- 나눠 받기 (Prism 방식)
+// NAS 가 받아 주는 연결 수: 거절(429·503)이나 연결 실패가 나면 줄이고 기억 (앱이 켜져 있는 동안)
+static std::atomic<int> g_connCap{8};
+Resp Http::MultiGet(const std::string& path, const std::map<std::string, std::string>& q, std::vector<Span> todo, int64_t total,
+                    int maxConn, const std::function<bool(int64_t, const char*, size_t)>& put,
+                    std::atomic<int64_t>* progress, const std::atomic<bool>* stop, std::vector<Span>* done) {
+    const int64_t kAlign = 64 * 1024, kMinSplit = 4 << 20, kBlock = 1 << 20;
+    struct Seg { int64_t pos, end; bool owned; };
+    std::mutex mu;
+    std::vector<Seg> segs;
+    std::vector<Span> got;
+    int64_t left = 0;
+    for (auto& s : todo) if (s.b > s.a) left += s.b - s.a;
+    int n = (int)std::max<int64_t>(1, std::min<int64_t>({(int64_t)maxConn, (int64_t)g_connCap.load(), left / kMinSplit}));
+    // 처음 나누기: 남은 양을 n 조각으로 (64 KB 경계에서 자름). 구간 순서대로라 첫 조각이 todo[0] 의 맨 앞
+    {
+        int64_t per = (left + n - 1) / n;
+        for (auto& s : todo) {
+            for (int64_t a = s.a; a < s.b;) {
+                int64_t b = std::min(s.b, a + per);
+                if (b < s.b) { b = (b / kAlign) * kAlign; if (b <= a) b = std::min(s.b, a + kAlign); }
+                segs.push_back({a, b, false});
+                a = b;
+            }
+        }
+    }
+    std::string entry; bool changed = false, failed = false; Resp last; std::atomic<int> alive{0};
+    auto take = [&](int me) -> int {   // 맡을 조각: 주인 없는 조각이 먼저, 없으면 남은 가장 큰 조각의 뒤쪽 절반
+        std::lock_guard<std::mutex> g(mu);
+        (void)me;
+        for (size_t i = 0; i < segs.size(); i++) if (!segs[i].owned && segs[i].pos < segs[i].end) { segs[i].owned = true; return (int)i; }
+        int best = -1; int64_t br = 0;
+        for (size_t i = 0; i < segs.size(); i++) { int64_t r = segs[i].end - segs[i].pos; if (r > br) { br = r; best = (int)i; } }
+        if (best < 0 || br < kMinSplit) return -1;
+        int64_t cut = segs[best].pos + br / 2; cut = (cut / kAlign) * kAlign;
+        if (cut <= segs[best].pos || cut >= segs[best].end) return -1;
+        segs.push_back({cut, segs[best].end, true});
+        segs[best].end = cut;
+        return (int)segs.size() - 1;
+    };
+    auto worker = [&](int me) {
+        std::vector<char> blk; blk.reserve(kBlock);
+        int fails = 0;
+        for (int si; !failed && !changed && !(stop && *stop) && (si = take(me)) >= 0;) {
+            int64_t start, end0;
+            { std::lock_guard<std::mutex> g(mu); start = segs[si].pos; end0 = segs[si].end; }
+            int64_t bstart = start;   // blk 가 시작하는 위치 (늘 4 KB 경계)
+            blk.clear();
+            bool flushFail = false;
+            auto flush = [&]() -> bool {
+                if (blk.empty()) return true;
+                if (!put(bstart, blk.data(), blk.size())) { flushFail = true; return false; }
+                { std::lock_guard<std::mutex> g(mu); got.push_back({bstart, bstart + (int64_t)blk.size()}); segs[si].pos = bstart + (int64_t)blk.size(); }
+                bstart += (int64_t)blk.size(); blk.clear();
+                return true;
+            };
+            Resp r = Stream(path, q, start, [&](const char* p, size_t len) -> bool {
+                if (stop && *stop) return false;
+                while (len) {
+                    int64_t end; { std::lock_guard<std::mutex> g(mu); end = segs[si].end; }   // 누가 뒤쪽을 넘겨받았으면 줄어듦
+                    int64_t room = end - (bstart + (int64_t)blk.size());
+                    if (room <= 0) break;
+                    size_t k = (size_t)std::min<int64_t>({(int64_t)len, room, kBlock - (int64_t)blk.size()});
+                    blk.insert(blk.end(), p, p + k); p += k; len -= k;
+                    if ((int64_t)blk.size() == kBlock || bstart + (int64_t)blk.size() >= end) { if (!flush()) return false; }
+                }
+                int64_t end; { std::lock_guard<std::mutex> g(mu); end = segs[si].end; }
+                return bstart + (int64_t)blk.size() < end;   // 내 조각을 다 받았으면 연결을 닫음
+            }, progress, end0);
+            if (!flushFail) flush();
+            {
+                std::lock_guard<std::mutex> g(mu);
+                if (!r.entryHdr.empty()) { if (entry.empty()) entry = r.entryHdr; else if (entry != r.entryHdr) changed = true; }
+                bool finished = segs[si].pos >= segs[si].end;
+                if (!finished) {   // 끊김: 조각을 내려놓아 다른 연결(또는 다시 내가)이 이어 받게
+                    segs[si].owned = false;
+                    if (flushFail) failed = true;   // 받는 쪽이 거절 (취소·자리표시가 바뀜)
+                    else if (++fails >= 3) { failed = true; last = r; }
+                    if (r.status == 429 || r.status == 503 || r.status == 0) {
+                        int c = g_connCap.load(); if (c > 2 && alive.load() > 1) { g_connCap.compare_exchange_strong(c, c - 1); last = r; return; }   // NAS 가 버거워함: 이 연결은 빠짐
+                    }
+                } else last = r;
+            }
+        }
+    };
+    std::vector<std::thread> th;
+    alive = n;
+    for (int t = 1; t < n; t++) th.emplace_back([&, t] { worker(t); alive--; });
+    worker(0); alive--;
+    for (auto& t : th) t.join();
+    if (done) *done = got;
+    Resp out; out.entryHdr = entry;
+    bool all = true;
+    for (auto& s : segs) if (s.pos < s.end) all = false;
+    if (changed) { out.status = 0; out.error = "받는 사이 NAS 파일이 바뀜"; }
+    else if (stop && *stop) { out.status = 0; out.error = "취소됨"; }
+    else if (!all) { out.status = last.status && !last.ok() ? last.status : 0; out.error = last.error.empty() ? "나눠 받기를 마치지 못함" : last.error; }
+    else out.status = 206;
+    (void)total;
+    return out;
 }
 
 Resp Http::Range(const std::string& path, const std::map<std::string, std::string>& q, int64_t off, int64_t len, std::string& out) {

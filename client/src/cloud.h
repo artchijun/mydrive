@@ -21,7 +21,8 @@ void NavHubRemove(const std::wstring& hubDir);
 bool SetRootInSync(const std::wstring& id, const std::wstring& root, bool inSync);
 
 // 열 때 받기: fetch(offset, sink) 가 offset 부터 끝까지 내용을 sink 로 흘려 보냄
-using FetchFn = std::function<bool(const std::wstring& absPath, int64_t offset, const std::function<bool(const char*, size_t)>& sink)>;
+// 열 때 받기: offset 부터 파일 끝까지를 받아 put(위치, 데이터, 길이) 로 넘김 (여러 스레드에서 불릴 수 있음, 위치는 4 KB 경계)
+using FetchFn = std::function<bool(const std::wstring& absPath, int64_t offset, int64_t total, const std::function<bool(int64_t, const char*, size_t)>& put)>;
 struct Connection { int64_t key = 0; };
 // 지금 '열 때 받기'를 부른 프로그램 이름 (예: explorer.exe) — 받기 콜백 안에서만 뜻이 있음
 std::wstring FetchRequester();
