@@ -1,4 +1,5 @@
 #include "engine.h"
+#include <winioctl.h>   // FSCTL_SET_SPARSE (나눠 받기 임시 파일)
 #include "../third_party/json.hpp"
 #include <shellapi.h>
 #include <shlobj.h>
