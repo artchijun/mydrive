@@ -382,6 +382,10 @@ static void ShellCmd(const std::wstring& cmd, const std::wstring& path) {
         TrayBalloon(L"지금 동기화", ShowRel(cp.conn, cp.rel) + L"\n" + (was ? L"일시 중지를 풀고 NAS와 맞춥니다." : L"NAS와 바로 맞춥니다."), NIIF_INFO);
         return;
     }
+    if (cmd == L"test-split" || cmd == L"test-split-cut") {   // 시험용: NAS 파일을 나눠 받기로 %TEMP%\mydrive-split-test.bin 에 받음 (-cut: 40% 에서 끊음)
+        if (e) { bool cut = cmd == L"test-split-cut"; std::string rel = cp.rel; std::thread([e, rel, cut] { e->TestSplit(rel, cut); }).detach(); }
+        return;
+    }
     if (cmd == L"keep" || cmd == L"free") {   // 여러 개를 고르면 하나씩 불림 → 실패할 때만 알림
         bool keep = cmd == L"keep";
         { size_t s = path.find_last_of(L"\\/"); std::wstring leaf = s == std::wstring::npos ? path : path.substr(s + 1);

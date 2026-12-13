@@ -228,9 +228,10 @@ bool Register(const std::wstring& id, const std::wstring& path, const std::wstri
             info.Path(winrt::Windows::Storage::StorageFolder::GetFolderFromPathAsync(Plain(path)).get());
             info.DisplayNameResource(display);
             info.IconResource(icon);
-            // Progressive: 프로그램이 읽는 자리가 오면 바로 읽기를 끝내 주고 나머지는 뒤에서 받음
-            //   (영상은 앞부분이 오자마자 재생·건너뛴 자리부터, PDF 는 리더가 찾는 부분부터) — Full 은 다 받을 때까지 기다렸음
-            info.HydrationPolicy(StorageProviderHydrationPolicy::Progressive);
+            // Full: 다 받은 뒤에 넘겨줌. Progressive(읽는 자리만 먼저)는 시험해 보니 효과가 없음 — Windows Defender 가
+            //   파일을 여는 순간 검사하느라 전체를 읽어서. 또 다 받기 전에 프로그램이 쓰면 내용이 사라질 수 있다는 보고가 있음
+            //   (OpenCfDrive PR #13). 대신 받는 일 자체를 여러 연결로 나눠 빠르게 함 (Engine::CloudFetch)
+            info.HydrationPolicy(StorageProviderHydrationPolicy::Full);
             info.HydrationPolicyModifier(StorageProviderHydrationPolicyModifier::AutoDehydrationAllowed);
             info.PopulationPolicy(StorageProviderPopulationPolicy::AlwaysFull);
             info.InSyncPolicy(StorageProviderInSyncPolicy::Default);

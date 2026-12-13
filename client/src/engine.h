@@ -111,6 +111,8 @@ public:
     // '항상 유지'·'공간 확보'를 누름: 바로 한 번 돌고, 다 받을(비울) 때까지 상태 폴더에 적어 둠 → 앱을 다시 켜도 이어서 (정한 때를 기다리지 않음)
     //   abs 를 주면(오른쪽 클릭·Myplorer) 그 폴더의 '항상 유지' 받기를 동기화 차례와 따로 바로 시작 (긴 차례가 도는 중이어도 기다리지 않음)
     void PinAsked(const std::wstring& abs = L"", bool keep = true);
+    // 시험용: rel 을 나눠 받기로 %TEMP%\mydrive-split-test.bin 에 받고 결과를 기록에 남김 (cut: 40% 에서 끊어 이어 받기 시험)
+    void TestSplit(const std::string& rel, bool cut);
     int64_t LastPassMs() const { return lastPassMs_; }   // 'N시간마다'·'원할 때만': 마지막으로 맞추기 시작한 때 (1970년부터 ms, 0 = 아직)
     int64_t NextPassMs() const;   // 다음에 맞출 때 (1970년부터 ms, 0 = 정해진 때 없음: 실시간·원할 때만)
     // 조건(PC·드라이브 유휴)을 기다리는 중: 0 아님 · 1 PC 를 쓰는 중 · 2 드라이브가 바쁨

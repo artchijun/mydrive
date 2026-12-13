@@ -684,6 +684,20 @@ static Resp SplitGet(Http& http, const std::string& root, const std::string& p, 
     return res;
 }
 
+void Engine::TestSplit(const std::string& rel, bool cut) {
+    RemoteE r; { std::lock_guard<std::recursive_mutex> g(mu_); auto it = remote_.find(rel); if (it == remote_.end()) { LOG("[%s] 나눠 받기 시험: NAS 에 없음 %s", cfg_.name.c_str(), rel.c_str()); return; } r = it->second; }
+    std::wstring tmp = std::wstring(_wgetenv(L"TEMP")) + L"\\mydrive-split-test.bin";
+    std::atomic<int64_t> prog{0}; std::atomic<bool> stop{false};
+    std::thread watch;
+    if (cut) watch = std::thread([&] { while (!stop && prog < r.s * 4 / 10) Sleep(20); stop = true; });
+    uint64_t t0 = GetTickCount64();
+    Resp res = SplitGet(http_, cfg_.name, rel, r, tmp, &prog, &stop);
+    double sec = (GetTickCount64() - t0) / 1000.0;
+    if (cut) { stop = true; watch.join(); }
+    LOG("[%s] 나눠 받기 시험%s: %s %.1f초 %.1f MB/s 받은 양 %lld/%lld %s", cfg_.name.c_str(), cut ? "(끊기)" : "", res.ok() ? "성공" : "멈춤", sec,
+        sec > 0 ? prog.load() / 1048576.0 / sec : 0.0, (long long)prog.load(), (long long)r.s, res.error.c_str());
+}
+
 bool Engine::Download(const std::string& p, const RemoteE& r, const BaseE* b) {
     std::wstring dst = Abs(cfg_.localRoot, p);
     std::string par = Parent(p);
