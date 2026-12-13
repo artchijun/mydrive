@@ -192,7 +192,10 @@ static void ViewNow(const ConnPath& cp, const std::wstring& path) {
     if (!online) { ShellExecuteW(nullptr, nullptr, path.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }   // 이미 이 PC 에 있음: 그냥 열기
     // 뒤에서 이 PC 로 받아 둠 (나눠 받기). 다음부터는 PC 에서 바로 열림
     std::wstring hp = path;
-    std::thread([hp] { cloud::Hydrate(hp.compare(0, 4, L"\\\\?\\") == 0 ? hp : L"\\\\?\\" + hp); }).detach();
+    std::thread([hp] {   // 앱이 막 켜져 아직 연결 중이면 실패하므로 몇 번 다시 해 봄
+        std::wstring lp = hp.compare(0, 4, L"\\\\?\\") == 0 ? hp : L"\\\\?\\" + hp;
+        for (int k = 0; k < 6 && !cloud::Hydrate(lp); k++) Sleep(5000);
+    }).detach();
     std::wstring web = WebPathOf(cp, size, true);
     if (!web.empty()) { ShellExecuteW(nullptr, nullptr, web.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }
     // 붙어 있는 웹드라이브에 없음: 꺼 둔 NAS 웹드라이브를 켜고(켠 채로 둠) 뒤에서 붙기를 기다렸다가 엶 — 화면은 멈추지 않음
