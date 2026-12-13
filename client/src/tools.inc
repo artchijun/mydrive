@@ -64,7 +64,7 @@ static bool RemoveShellVerbs() {
     return ok;
 }
 // 메뉴 구성이 바뀌면 이 숫자를 올림 → 업데이트 설치 때 다시 등록 (관리자 승인 한 번)
-static const DWORD kMenuVersion = 7;   // 6: 다른 동기화 작업으로 옮기기, 7: 구분선·하위 메뉴 없앰 (어두운 모드에서 옛 모양으로 그려짐)   // 3: 항목마다 아이콘, 4: 항상 유지/공간 확보
+static const DWORD kMenuVersion = 8;   // 8: 바로 보기   // 6: 다른 동기화 작업으로 옮기기, 7: 구분선·하위 메뉴 없앰 (어두운 모드에서 옛 모양으로 그려짐)   // 3: 항목마다 아이콘, 4: 항상 유지/공간 확보
 // 지금 등록된 메뉴가 이 실행 파일·이 구성인지
 static bool ShellVerbsCurrent() {
     wchar_t buf[1024]; DWORD n = sizeof buf, ver = 0, vn = sizeof ver;
@@ -94,6 +94,7 @@ static bool RegisterShellVerbs() {
         //   잠시 멈춤·다시 시작은 트레이 메뉴에 있음.
         struct V { const wchar_t* id; const wchar_t* name; const wchar_t* sw; const wchar_t* icon; bool sep, file; };
         static const V top[] = {
+            {L"00view", L"바로 보기 (받으며 열기)", L"--view", L"0", false, true},
             {L"01keep", L"항상 이 장치에 유지", L"--keep", L"-209", false, false},
             {L"02free", L"공간 확보", L"--free", L"-210", false, false},
             {L"11versions", L"버전 기록…", L"--versions", L"-206", false, true},
@@ -163,6 +164,52 @@ static ConnPath FindConn(std::wstring path) {
         return {i, U(r)};
     }
     return {};
+}
+// ---------- 바로 보기 ----------
+// 동기화 폴더의 파일 → 웹드라이브(NAS 전체를 붙인 드라이브)에서 같은 파일 경로. 크기가 같은 것만 (다른 파일을 열지 않게)
+static std::wstring WebPathOf(const ConnPath& cp, uint64_t size, bool mountedOnly) {
+    if (cp.conn < 0) return L"";
+    std::wstring rel = W(cp.rel); for (auto& ch : rel) if (ch == L'/') ch = L'\\';
+    std::wstring leaf = g_cfg.conns[cp.conn].local; while (!leaf.empty() && leaf.back() == L'\\') leaf.pop_back();
+    leaf = leaf.substr(leaf.find_last_of(L'\\') + 1);
+    for (auto& w : g_cfg.conns) {
+        if (!w.web || w.mount.size() < 2 || w.name.rfind("~rc:", 0) == 0 || w.name.rfind("~phone:", 0) == 0) continue;
+        if (mountedOnly && w.off) continue;
+        for (const std::wstring& top : {W(g_cfg.conns[cp.conn].name), leaf}) {
+            std::wstring cand = w.mount.substr(0, 2) + L"\\" + top + L"\\" + rel;
+            WIN32_FILE_ATTRIBUTE_DATA a{};
+            if (GetFileAttributesExW(cand.c_str(), GetFileExInfoStandard, &a) && !(a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) &&
+                ((((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow) == size)) return cand;
+        }
+    }
+    return L"";
+}
+static void ViewNow(const ConnPath& cp, const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA a{};
+    if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &a) || (a.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY)) return;
+    uint64_t size = ((uint64_t)a.nFileSizeHigh << 32) | a.nFileSizeLow;
+    bool online = (a.dwFileAttributes & 0x00400000 /*RECALL_ON_DATA_ACCESS*/) != 0;
+    if (!online) { ShellExecuteW(nullptr, nullptr, path.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }   // 이미 이 PC 에 있음: 그냥 열기
+    // 뒤에서 이 PC 로 받아 둠 (나눠 받기). 다음부터는 PC 에서 바로 열림
+    std::wstring hp = path;
+    std::thread([hp] { cloud::Hydrate(hp.compare(0, 4, L"\\\\?\\") == 0 ? hp : L"\\\\?\\" + hp); }).detach();
+    std::wstring web = WebPathOf(cp, size, true);
+    if (!web.empty()) { ShellExecuteW(nullptr, nullptr, web.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }
+    // 붙어 있는 웹드라이브에 없음: 꺼 둔 NAS 웹드라이브를 켜고(켠 채로 둠) 뒤에서 붙기를 기다렸다가 엶 — 화면은 멈추지 않음
+    bool any = false;
+    for (int i = 0; i < (int)g_cfg.conns.size(); i++) {
+        Conn& w = g_cfg.conns[i];
+        if (!w.web || !w.off || w.mount.size() < 2 || w.name.rfind("~rc:", 0) == 0 || w.name.rfind("~phone:", 0) == 0) continue;
+        WebToggle(i); any = true;
+    }
+    ConnPath c2 = cp; std::wstring p2 = path;
+    std::thread([c2, p2, size, any] {
+        std::wstring w;
+        for (int k = 0; any && k < 80 && w.empty(); k++) { Sleep(250); w = WebPathOf(c2, size, true); }
+        if (!w.empty()) { ShellExecuteW(nullptr, nullptr, w.c_str(), nullptr, nullptr, SW_SHOWNORMAL); return; }
+        TrayBalloon(L"바로 보기", L"이 파일이 있는 NAS 웹드라이브를 찾지 못해, 다 받은 뒤에 엽니다.\n(웹드라이브 탭에서 NAS 폴더를 추가하면 바로 볼 수 있음)", NIIF_INFO);
+        ShellExecuteW(nullptr, nullptr, p2.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    }).detach();
 }
 static std::wstring NsText(int64_t ns) {
     if (ns <= 0) return L"";
@@ -380,6 +427,10 @@ static void ShellCmd(const std::wstring& cmd, const std::wstring& path) {
         if (was) PauseAll(0);
         e->RunNow();
         TrayBalloon(L"지금 동기화", ShowRel(cp.conn, cp.rel) + L"\n" + (was ? L"일시 중지를 풀고 NAS와 맞춥니다." : L"NAS와 바로 맞춥니다."), NIIF_INFO);
+        return;
+    }
+    if (cmd == L"view") {   // 바로 보기: 아직 안 받은 파일을 웹드라이브 쪽에서 바로 열고(필요한 조각만), 뒤에서 이 PC 로 받아 둠
+        ViewNow(cp, path);
         return;
     }
     if (cmd == L"test-split" || cmd == L"test-split-cut") {   // 시험용: NAS 파일을 나눠 받기로 %TEMP%\mydrive-split-test.bin 에 받음 (-cut: 40% 에서 끊음)
