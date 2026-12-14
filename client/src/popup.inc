@@ -737,8 +737,15 @@ static std::wstring HeldVerdict(const Engine::HeldDir& d, Color* c) {
     if (d.nasBin > 0) { known += d.nasBin; parts.push_back(L"지움 " + cnt(d.nasBin) + L" — NAS #recycle 에 있음 (DSM·파일 탐색기로 직접 지움)" + (d.nasBinAtMs ? L" · " + WhenAgo(d.nasBinAtMs) : L"")); }
     if (d.moved > 0) {   // 같은 이름·크기·시각 파일이 다른 동기화 폴더에 있음 → 옮긴 것으로 봄. 자리가 여럿이면 몇 곳인지
         known += d.moved;
-        int places = (int)d.movedTos.size(), top = places ? d.movedTos.at(d.movedTo) : d.moved;
-        parts.push_back(L"같은 파일이 다른 곳에 있음 " + cnt(d.moved) + (places > 1 ? Fmt(L" → %d곳 (가장 많은 곳 '", places) + W(d.movedTo) + Fmt(L"' %d개)", top) : L" → '" + W(d.movedTo) + L"'"));
+        // 간 곳이 여럿이면 줄마다 하나씩 (많은 순 3곳까지, 나머지는 '외 N곳')
+        std::vector<std::pair<int, std::string>> to; for (auto& [t, c] : d.movedTos) to.push_back({c, t});
+        std::sort(to.begin(), to.end(), [](auto& a, auto& b) { return a.first > b.first; });
+        if (to.size() <= 1) parts.push_back(L"옮김 " + cnt(d.moved) + L" → '" + W(d.movedTo) + L"'");
+        else {
+            parts.push_back(L"옮김 " + cnt(d.moved) + Fmt(L" → %d곳", (int)to.size()));
+            for (size_t i = 0; i < to.size() && i < 3; i++) parts.push_back(Fmt(L"      ↳ %d개 → '", to[i].first) + W(to[i].second) + L"'");
+            if (to.size() > 3) { int r = 0; for (size_t i = 3; i < to.size(); i++) r += to[i].first; parts.push_back(Fmt(L"      ↳ %d개 → 그 밖 %d곳 (파일 목록에서 봄)", r, (int)to.size() - 3)); }
+        }
     }
     if (d.movedOut > 0) { known += d.movedOut; parts.push_back(L"옮김 " + cnt(d.movedOut) + L" → 동기화 밖 " + W(d.movedOutTo)); }
     int unknown = std::max(0, d.files - known);
@@ -753,6 +760,7 @@ static std::wstring HeldVerdict(const Engine::HeldDir& d, Color* c) {
 static int HeldLines(const Engine::HeldDir& d) {
     if (d.files <= 0) return 1;
     int n = (d.inBin > 0) + (d.byPc > 0) + (d.nasBin > 0) + (d.moved > 0) + (d.movedOut > 0);
+    if (d.moved > 0 && d.movedTos.size() > 1) n += (int)std::min<size_t>(d.movedTos.size(), 3) + (d.movedTos.size() > 3);
     int known = d.inBin + d.byPc + d.nasBin + d.moved + d.movedOut;
     return std::max(1, n + (known < d.files ? 1 : 0));
 }
@@ -1053,7 +1061,7 @@ static void DrawHeld(Rect r, const Overall& o) {
                 Rect fr{box.l + 6, fy, box.r - 6, fy + kFileH};
                 std::wstring leaf = W(h.p.size() > d.rel.size() + 1 && h.p.compare(0, d.rel.size(), d.rel) == 0 && !d.rel.empty() ? h.p.substr(d.rel.size() + 1) : h.p);
                 for (auto& ch : leaf) if (ch == L'/') ch = L'\\';
-                const wchar_t* wy = h.why == 'b' ? L"휴지통" : h.why == 'm' ? L"다른 곳에 있음" : h.why == 'o' ? L"밖으로 옮김" : h.why == 'p' ? L"다른 PC" : h.why == 'r' ? L"#recycle" : L"모름";
+                const wchar_t* wy = h.why == 'b' ? L"휴지통" : h.why == 'm' ? L"옮김" : h.why == 'o' ? L"밖으로 옮김" : h.why == 'p' ? L"다른 PC" : h.why == 'r' ? L"#recycle" : L"모름";
                 float bl2 = fr.r;
                 std::wstring wys = wy;   // 같은 파일이 있는 자리는 폴더 이름까지 (전체 경로는 마우스를 올리면)
                 if (h.why == 'm' && !h.to.empty()) { std::wstring t = W(h.to); size_t sl = t.find_last_of(L'/'); wys = L"→ " + (sl == std::wstring::npos ? t : t.substr(sl + 1)); }
