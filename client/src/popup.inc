@@ -1,4 +1,4 @@
-// popup.inc — SynoWatch 와 같은 디자인의 트레이 창 (현황 · 요약 · 기록), 트레이 아이콘, 막힘 알림
+﻿// popup.inc — SynoWatch 와 같은 디자인의 트레이 창 (현황 · 요약 · 기록), 트레이 아이콘, 막힘 알림
 //   app.cpp 안에 포함됨 (g_cfg, g_engines, Fmt 등을 그대로 씀)
 #include "ui.h"
 using ui::Rect; using ui::Color; using ui::Hex; using ui::TextOpt; using ui::Alpha;
@@ -496,6 +496,7 @@ enum Hit {
     H_HELDMOVED = 7900,    // [옮긴 것으로 처리]
     H_HCARD = 7950,        // + 카드*2 (+0 지우기, +1 되살리기) — 원인별 카드에서 고르기
     H_HAPPLY = 7960,       // [이대로 처리]
+    H_HALLDEL = 7970, H_HALLRES = 7971,   // 카드 전체 [전부 지우기] [전부 되살리기]
     H_CONNSYNC = 8000,     // + 연결 번호 (이 작업만 지금 동기화)
     H_SUMCHIP = 100,       // + 0..3
     H_LOGF = 120,          // + 0..3
@@ -921,6 +922,7 @@ static float HeldHeight(const Overall& o) {
     for (int k = 0; k < (int)o.heldDirs.size(); k++) h += HeldRowH(o, k);
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     if (o.held > shown) h += 18;
+    if (o.heldDirs.size() > 1) h += 34;
     return h;
 }
 static void DrawHeld(Rect r, const Overall& o) {
@@ -1042,6 +1044,15 @@ static void DrawHeld(Rect r, const Overall& o) {
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     g_heldShownN = shown;
     if (o.held > shown) { g_cv.Text(Fmt(L"외 %lld개는 이것을 처리한 뒤 다시 보여 드립니다", o.held - shown), {in.l + 24, ry, in.r, ry + 16}, col::Muted(), {10.5f}); ry += 18; }
+    // 카드 전체: 보이는 묶음 전부를 한 번에
+    if (o.heldDirs.size() > 1) {
+        float by = ry + 6;
+        float bw1 = BtnW(L"전부 되살리기", 0xE777, 11, 8), bw2 = BtnW(L"전부 지우기", 0xE74D, 11, 8);
+        Rect rRes{in.r - bw1 - bw2 - 6, by, in.r - bw2 - 6, by + 24}, rDel{in.r - bw2, by, in.r, by + 24};
+        g_cv.Text(Fmt(L"위 %d묶음 · %lld개 전부", (int)o.heldDirs.size(), shown), {in.l + 6, by, rRes.l - 8, by + 24}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
+        Btn(H_HALLRES, rRes, L"전부 되살리기", 0xE777, L"위의 묶음을 모두 지금 되살립니다 (사라진 쪽에 다시 만듦)", 0, 11);
+        Btn(H_HALLDEL, rDel, L"전부 지우기", 0xE74D, L"위의 묶음을 모두 지금 반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle 로 가서 되살릴 수 있음)", 0, 11);
+    }
     // ('그중 N개는 … 옮겨진 것으로 보입니다' 줄은 묶음마다 '옮김 N개 → …' 와 겹쳐서 뺌)
 }
 
@@ -2096,6 +2107,20 @@ static void OnClick(int id) {
         int64_t td = 0, trr = 0; HeldTotals(o, c, td, trr);
         AddAlert(A_CONFIRM, Fmt(L"대량 삭제 확인: 지움 %lld개 · 되살림 %lld개", td, trr));
         g_lineDel.clear(); g_fileDel.clear(); g_heldOpen.clear(); g_heldFiles.clear(); g_heldFilesN = 0;
+    }
+    else if (id == H_HALLDEL || id == H_HALLRES) {   // 카드 전체
+        bool del = id == H_HALLDEL;
+        Overall o = GetOverall();
+        if (o.heldDirs.size() > g_heldDrawn) o.heldDirs.resize(g_heldDrawn);
+        int64_t n = 0; for (auto& [ci, d] : o.heldDirs) n += d.n;
+        if (del && MessageBoxW(g_pop, Fmt(L"%lld개를 반대쪽에서도 지웁니다.\n(PC는 휴지통, NAS는 #recycle 로 가서 나중에 되살릴 수 있습니다)\n\n지울까요?", n).c_str(), L"Mydrive · 확인", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) return;
+        for (int k = 0; k < (int)o.heldDirs.size(); k++) {
+            auto& [ci, d] = o.heldDirs[k];
+            g_heldBusy[HeldLineKey(o, k) + L"#-1"] = GetTickCount64();
+            if (!g_heldDemo && ci < (int)g_engines.size()) { if (del) g_engines[ci]->ConfirmDir(d.rel, d.lostOnPC); else g_engines[ci]->RestoreDir(d.rel, d.lostOnPC); }
+        }
+        g_heldSubs.clear(); g_heldOpen.clear(); g_heldFiles.clear(); g_heldFilesN = 0;
+        AddAlert(A_CONFIRM, Fmt(del ? L"전부 지움: %lld개" : L"전부 되살림: %lld개", n) + (g_heldDemo ? L" (화면 시험)" : L""));
     }
     else if (id >= H_HSUB && id < H_HSUB + 60) {   // 하위 폴더 하나: 그 안의 파일 전부
         int k = (id - H_HSUB) / 12, s = (id - H_HSUB) % 12 / 2; bool del = (id - H_HSUB) % 2 == 0;
