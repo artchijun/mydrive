@@ -1547,7 +1547,7 @@ bool Engine::RunPass() {
                             std::string key = MoveKey(Leaf(it.p), bi->second.rs, bi->second.rm), rel;
                             std::lock_guard<std::mutex> g(g_engMu);
                             for (Engine* e : g_engs) if (e != this && e->LookupKey(key, &rel)) {
-                                h->moved++; if (h->movedTo.empty()) h->movedTo = e->cfg().name + "/" + Parent(rel);
+                                h->moved++; hi.to = e->cfg().name + "/" + Parent(rel); h->movedTos[hi.to]++;
                                 hit = true; break;
                             }
                         }
@@ -1565,7 +1565,7 @@ bool Engine::RunPass() {
                         }
                     } else {
                         auto m = mv.find(it.p);
-                        if (m != mv.end() && !m->second.first.empty()) { h->moved++; if (h->movedTo.empty()) h->movedTo = m->second.first + "/" + Parent(m->second.second); }
+                        if (m != mv.end() && !m->second.first.empty()) { h->moved++; hi.to = m->second.first + "/" + Parent(m->second.second); h->movedTos[hi.to]++; }
                         else if (auto w = why_.find(it.p); w != why_.end()) {
                             const Why& y = w->second;
                             if (y.k == 'p') {   // Mydrive 를 쓰는 다른 기기가 지우거나 옮김 (가장 최근 것)
@@ -1582,6 +1582,8 @@ bool Engine::RunPass() {
                 if (volH != INVALID_HANDLE_VALUE) CloseHandle(volH);
                 { std::lock_guard<std::mutex> g(cfMu_); heldItems_.swap(hitems); }
             }
+            // 가장 많이 간 자리를 대표로
+            for (auto& x : v) { int best = 0; for (auto& [t, c] : x.movedTos) if (c > best) { best = c; x.movedTo = t; } }
             std::lock_guard<std::mutex> g(cfMu_);
             heldGroups_ = (int)v.size();
             if (v.size() > 5) v.resize(5);
