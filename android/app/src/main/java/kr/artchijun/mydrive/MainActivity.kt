@@ -45,6 +45,10 @@ class MainActivity : Activity(), Transfers.Listener {
     override fun attachBaseContext(base: android.content.Context) { super.attachBaseContext(Ui.wrap(base)) }
     // ---------- 상태 ----------
     private class Tab(var loc: Loc, var pinned: Boolean = false) {
+        /** 고정한 탭의 자리 (고정한 때의 경로). 이 탭은 이 자리에서 움직이지 않음 */
+        var fixed: Loc? = if (pinned) loc else null
+        /** 고정 탭에서 열어 쓰는 탭 (다음에 또 열면 이 탭을 다시 씀) */
+        var fromPin = false
         val back = ArrayDeque<Loc>(); val fwd = ArrayDeque<Loc>()
         var scroll = 0; var scrollTop = 0
     }
@@ -553,7 +557,8 @@ class MainActivity : Activity(), Transfers.Listener {
     private fun tabMenu(i: Int) {
         val t = tabs[i]
         Sheet.show(this, ui, tabTitle(t.loc), placeText(t.loc), "listview") {
-            quick("pin", "고정", on = t.pinned) { t.pinned = !t.pinned; renderTabs() }
+            quick("pin", "고정", on = t.pinned) { t.pinned = !t.pinned; t.fixed = if (t.pinned) t.loc else null; t.fromPin = false; renderTabs(); saveTabs()
+                toast(if (t.pinned) "고정함 — 이 탭은 이 자리에 머물고, 다른 데는 옆 탭에서 열립니다" else "고정을 풀었습니다") }
             quick("copy", "복제") { tabs.add(i + 1, Tab(t.loc)); renderTabs() }
             quick("close", "닫기") { if (t.pinned) toast("고정한 탭입니다 — 먼저 고정을 풀어 주세요") else closeTab(i) }
             if (tabs.size > 1) item("close", "다른 탭 모두 닫기", sub = "고정한 탭은 남김") { val keep = tabs.filterIndexed { k, x -> k == i || x.pinned }; tabs.clear(); tabs.addAll(keep); cur = tabs.indexOf(t); renderTabs(); load() }
@@ -563,7 +568,7 @@ class MainActivity : Activity(), Transfers.Listener {
     private fun saveTabs() {
         if (tabs.isEmpty()) return
         rememberScroll()
-        val a = JSONArray(); tabs.forEach { a.put(JSONObject().put("loc", it.loc.key()).put("pin", it.pinned).put("s", it.scroll)) }
+        val a = JSONArray(); tabs.forEach { a.put(JSONObject().put("loc", (it.fixed ?: it.loc).key()).put("pin", it.pinned).put("s", it.scroll)) }
         pf.putStr("tabs", a.toString()); pf.putInt("tabCur", cur)
     }
 
@@ -575,8 +580,8 @@ class MainActivity : Activity(), Transfers.Listener {
             for (i in 0 until a.length()) { val o = a.getJSONObject(i); Loc.parse(o.getString("loc"))?.let { l -> tabs += Tab(if (l.kind == "search") Loc.HOME else l, o.optBoolean("pin")).apply { scroll = o.optInt("s") } } }
         } catch (e: Exception) { }
         if (fresh) {
-            val keep = tabs.filter { it.pinned && it.loc.kind != "home" }.onEach { it.scroll = 0 }
-            tabs.clear(); tabs += Tab(Loc.HOME); tabs += keep
+            val keep = tabs.filter { it.pinned }.onEach { it.scroll = 0 }
+            tabs.clear(); tabs += keep; if (keep.none { it.loc.kind == "home" }) tabs.add(0, Tab(Loc.HOME))
             cur = 0; saveTabs0()
             return
         }
@@ -586,7 +591,7 @@ class MainActivity : Activity(), Transfers.Listener {
 
     /** 목록을 아직 그리기 전에 탭만 저장 */
     private fun saveTabs0() {
-        val a = JSONArray(); tabs.forEach { a.put(JSONObject().put("loc", it.loc.key()).put("pin", it.pinned).put("s", 0)) }
+        val a = JSONArray(); tabs.forEach { a.put(JSONObject().put("loc", (it.fixed ?: it.loc).key()).put("pin", it.pinned).put("s", 0)) }
         pf.putStr("tabs", a.toString()); pf.putInt("tabCur", cur)
     }
 
@@ -594,6 +599,15 @@ class MainActivity : Activity(), Transfers.Listener {
 
     // ================= 이동 =================
     private fun navigate(l: Loc) {
+        // 고정 탭은 자리를 지킴: 다른 데로 가면 바로 오른쪽 탭(고정 탭에서 연 것)에서 열기
+        if (tab.pinned && l.key() != tab.loc.key()) {
+            rememberScroll(); clearSelSilently()
+            val nx = tabs.getOrNull(cur + 1)
+            if (nx != null && nx.fromPin && !nx.pinned) {
+                cur++; tab.back.addLast(tab.loc); tab.fwd.clear(); tab.loc = l; tab.scroll = 0; tab.scrollTop = 0
+            } else { tabs.add(cur + 1, Tab(l).apply { fromPin = true }); cur++ }
+            addRecent(l); renderTabs(); load(); return
+        }
         rememberScroll(); clearSelSilently()
         tab.back.addLast(tab.loc); if (tab.back.size > 50) tab.back.removeFirst()
         tab.fwd.clear(); tab.loc = l; tab.scroll = 0; tab.scrollTop = 0
