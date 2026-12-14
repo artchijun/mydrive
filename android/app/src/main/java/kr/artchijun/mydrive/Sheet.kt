@@ -225,7 +225,7 @@ class Sheet private constructor(private val a: Activity, private val ui: Ui) {
         }
         r.addView(textCol(p.title, p.sub, color, p.check))
         if (!p.right.isNullOrEmpty()) r.addView(ui.label(p.right, 13.5f, ui.sub).apply { setSingleLine(); layoutParams = LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dp(10) } })
-        r.setOnClickListener { if (p.keep) { p.act() } else { dlg.dismiss(); p.act() } }
+        r.setOnClickListener { if (p.keep) { p.act(); render() } else { dlg.dismiss(); p.act() } }   // keep: 판을 연 채 바로 다시 그림 (체크·딸린 글자가 바로 바뀌게)
         body.addView(r)
     }
 
