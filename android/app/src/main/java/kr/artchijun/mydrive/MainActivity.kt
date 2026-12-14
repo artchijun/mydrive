@@ -91,6 +91,7 @@ class MainActivity : Activity(), Transfers.Listener {
     private lateinit var crumbs: LinearLayout
     private lateinit var crumbScroll: HorizontalScrollView
     private lateinit var pathBar: LinearLayout
+    private lateinit var sortChips: LinearLayout        // 주소 줄 아래 정렬 칩 한 줄 (이름·날짜·크기·종류, 같은 칩을 다시 누르면 방향 바꿈)
     private lateinit var banner: LinearLayout
     private lateinit var bannerText: TextView
     private lateinit var bannerBtn: TextView
@@ -387,6 +388,8 @@ class MainActivity : Activity(), Transfers.Listener {
             setBackgroundColor(ui.bg); setPadding(ui.dp(6), ui.dp(6), ui.dp(10), ui.dp(6))
         }
 
+        sortChips = ui.row().apply { setPadding(ui.dp(10), ui.dp(2), ui.dp(10), ui.dp(8)); setBackgroundColor(ui.bg) }
+
         bannerText = ui.label("", 14f, ui.text).apply { layoutParams = ui.lp(0, weight = 1f) }
         bannerBtn = ui.label("", 14f, ui.onAccent, bold = true).apply { setPadding(ui.dp(14), ui.dp(8), ui.dp(14), ui.dp(8)); background = ui.press(ui.round(ui.accent, 6), 6) }
         banner = ui.row(bannerText, bannerBtn).apply {
@@ -438,7 +441,7 @@ class MainActivity : Activity(), Transfers.Listener {
         // 보기 방식: 누르면 목록 ↔ 바둑판, 길게 누르면 고르기
         viewBtn = ui.iconBtn(g(if (viewMode == 0) "grid" else "listview", ui.sub), "보기 방식", 36) { viewMode = if (viewMode == 0) 1 else 0; applyView() }
         viewBtn.setOnLongClickListener { viewMenu(); true }
-        status = ui.row(statusText.apply { layoutParams = ui.lp(0, weight = 1f) }, viewBtn, sortBtn).apply { setBackgroundColor(ui.panel); setPadding(ui.dp(14), 0, ui.dp(6), 0) }
+        status = ui.row(statusText.apply { layoutParams = ui.lp(0, weight = 1f) }, viewBtn)   // 정렬은 목록 위 칩으로 (sortBtn 은 쓰지 않음).apply { setBackgroundColor(ui.panel); setPadding(ui.dp(14), 0, ui.dp(6), 0) }
 
         lateinit var moreAct: View
         moreAct = action("more", "더 보기") { selMore(moreAct) }
@@ -466,7 +469,7 @@ class MainActivity : Activity(), Transfers.Listener {
         xMore.setOnClickListener { showTransfers() }
 
         val line = { View(this).apply { setBackgroundColor(ui.line); layoutParams = ui.lp(h = 1) } }
-        val main = ui.col(top, tabs, line(), pathBar, banner, listBox.apply { layoutParams = ui.lp(h = 0, weight = 1f) }, line(), syncBar, pasteBar, xfer, selBar, status.apply { layoutParams = ui.lp(h = ui.dp(36)) }).apply { setBackgroundColor(ui.bg) }
+        val main = ui.col(top, tabs, line(), pathBar, sortChips, banner, listBox.apply { layoutParams = ui.lp(h = 0, weight = 1f) }, line(), syncBar, pasteBar, xfer, selBar, status.apply { layoutParams = ui.lp(h = ui.dp(36)) }).apply { setBackgroundColor(ui.bg) }
 
         // 왼쪽 메뉴 (덮개 + 판)
         drawerBody = ui.col().apply { setPadding(0, ui.dp(8), 0, ui.dp(24)) }
@@ -713,6 +716,35 @@ class MainActivity : Activity(), Transfers.Listener {
         if (items.isNotEmpty() && rows.none { it.type == 1 || it.type == 0 }) { rows = fileRows(items); adapter.notifyDataSetChanged() } else load()
     }
 
+    // 정렬 칩: 다른 칩 → 그 기준 (처음 방향: 이름·종류 가→하, 날짜 새것 먼저, 크기 큰 것 먼저), 같은 칩 → 방향 바꿈
+    private fun drawSortChips() {
+        val k = tab.loc.kind
+        val show = k != "home" && k != "trash" && k != "lib" && k != "usage"   // 정렬이 없는 곳에는 칩도 없음
+        sortChips.visibility = if (show) View.VISIBLE else View.GONE
+        if (!show) return
+        sortChips.removeAllViews()
+        val names = listOf("이름", "날짜", "크기", "종류")
+        names.forEachIndexed { i, n ->
+            val on = sortBy == i
+            val arrow = if (!on) "" else if (sortDesc) " ↓" else " ↑"
+            val chip = ui.label(n + arrow, 13.5f, if (on) ui.accent else ui.text, bold = on).apply {
+                gravity = Gravity.CENTER
+                setPadding(ui.dp(14), ui.dp(6), ui.dp(14), ui.dp(6))
+                background = ui.press(GradientDrawable().apply {
+                    cornerRadius = ui.dp(16).toFloat(); setColor(if (on) ((ui.accent and 0x00FFFFFF) or 0x33000000) else ui.panel2)
+                    if (on) setStroke(ui.dp(2), ui.accent)
+                }, 16)
+                contentDescription = "정렬: " + n + (if (on) (if (sortDesc) " (내림차순, 누르면 반대로)" else " (오름차순, 누르면 반대로)") else "")
+                layoutParams = ui.lp().apply { rightMargin = ui.dp(6) }
+                setOnClickListener {
+                    if (sortBy == i) sortDesc = !sortDesc else { sortBy = i; sortDesc = i == 1 || i == 2 }
+                    rememberScroll(); drawSortChips(); load()
+                }
+            }
+            sortChips.addView(chip)
+        }
+    }
+
     private fun sortItems(l: List<Item>): List<Item> {
         val byName = Comparator<Item> { a, b -> coll.compare(a.name, b.name) }
         var c: Comparator<Item> = when (sortBy) {
@@ -867,6 +899,7 @@ class MainActivity : Activity(), Transfers.Listener {
         title.text = tabTitle(l)
         if (::viewBtn.isInitialized) viewBtn.setImageDrawable(g(if (viewMode == 0) "grid" else "listview", ui.sub))
         pathBar.visibility = if (l.kind == "home") View.GONE else View.VISIBLE   // 홈에서는 주소 줄 없음
+        drawSortChips()
         // 경로 조각
         crumbs.removeAllViews()
         val parts = mutableListOf<Pair<String, Loc>>()
