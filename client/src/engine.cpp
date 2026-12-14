@@ -1542,7 +1542,31 @@ bool Engine::RunPass() {
                             if (f != binSet.end()) { h->inBin++; h->binAtMs = std::max(h->binAtMs, f->second); hit = true; break; }
                             size_t sl = q.rfind(L'\\'); if (sl == std::wstring::npos) break; q.resize(sl);
                         }
-                        // 다른 동기화 작업(NAS 쪽)에 같은 이름·크기·수정 시각 파일이 있으면 그리로 옮긴 것
+                        // 1) 파일 번호로 지금 자리 찾기 (확실): 휴지통 안 / 다른 동기화 폴더 안 = 옮김 / 동기화 밖
+                        if (!hit) {
+                            std::wstring now = pathById(bi->second.lid);
+                            if (!now.empty()) {
+                                std::wstring low = now; CharLowerBuffW(low.data(), (DWORD)low.size());
+                                if (low.find(L"\\$recycle.bin\\") != std::wstring::npos) { h->inBin++; hit = true; }
+                                else if (low.rfind(rootLow + L"\\", 0) != 0) {
+                                    std::lock_guard<std::mutex> g(g_engMu);
+                                    for (Engine* e : g_engs) {
+                                        if (e == this) continue;
+                                        std::wstring er = e->cfg().localRoot; CharLowerBuffW(er.data(), (DWORD)er.size());
+                                        if (low.rfind(er + L"\\", 0) == 0) {
+                                            std::string rel = U(now.substr(er.size() + 1)); for (auto& ch : rel) if (ch == '\\') ch = '/';
+                                            h->moved++; h->movedSure++; hi.sure = true; hi.to = e->cfg().name + "/" + Parent(rel); h->movedTos[hi.to]++;
+                                            hit = true; break;
+                                        }
+                                    }
+                                    if (!hit) {
+                                        h->movedOut++; hit = true;
+                                        if (h->movedOutTo.empty()) { size_t sl = now.rfind(L'\\'); h->movedOutTo = U(sl == std::wstring::npos ? now : now.substr(0, sl)); }
+                                    }
+                                }
+                            }
+                        }
+                        // 2) 다른 동기화 작업(NAS 쪽)에 같은 이름·크기·수정 시각 파일이 있음 (짐작: 옮겼거나, 복사해 두고 지웠거나)
                         if (!hit) {
                             std::string key = MoveKey(Leaf(it.p), bi->second.rs, bi->second.rm), rel;
                             std::lock_guard<std::mutex> g(g_engMu);
@@ -1551,23 +1575,21 @@ bool Engine::RunPass() {
                                 hit = true; break;
                             }
                         }
-                        // 파일 번호로 지금 자리 찾기: 휴지통 안이면 직접 지움, 동기화 폴더 밖이면 그리로 옮김
-                        if (!hit) {
-                            std::wstring now = pathById(bi->second.lid);
-                            if (!now.empty()) {
-                                std::wstring low = now; CharLowerBuffW(low.data(), (DWORD)low.size());
-                                if (low.find(L"\\$recycle.bin\\") != std::wstring::npos) h->inBin++;
-                                else if (low.rfind(rootLow + L"\\", 0) != 0) {
-                                    h->movedOut++;
-                                    if (h->movedOutTo.empty()) { size_t sl = now.rfind(L'\\'); h->movedOutTo = U(sl == std::wstring::npos ? now : now.substr(0, sl)); }
-                                }
-                            }
-                        }
                     } else {
                         auto m = mv.find(it.p);
-                        if (m != mv.end() && !m->second.first.empty()) { h->moved++; hi.to = m->second.first + "/" + Parent(m->second.second); h->movedTos[hi.to]++; }
-                        else if (auto w = why_.find(it.p); w != why_.end()) {
-                            const Why& y = w->second;
+                        auto w = why_.find(it.p);
+                        const Why* yw = w != why_.end() ? &w->second : nullptr;
+                        // 서버 기록에 '옮김·이름 바꿈'이 있거나 같은 inode 가 다른 자리에 있으면 확실히 옮긴 것
+                        bool pcMove = yw && yw->k == 'p' && yw->act.rfind("지움", 0) != 0 && !yw->to.empty();
+                        if (pcMove || (yw && yw->k == 'm' && !yw->to.empty())) {
+                            h->moved++; h->movedSure++; hi.sure = true;
+                            std::string t = yw->to; size_t c = t.find(": "); if (c != std::string::npos) t = t.substr(0, c) + "/" + t.substr(c + 2);   // "연결: 경로" → "연결/경로"
+                            hi.to = Parent(t).empty() ? t : Parent(t); h->movedTos[hi.to]++;
+                            if (pcMove && yw->t >= h->pcAtMs) { h->pcAtMs = yw->t; h->pcName = yw->pc; }
+                        }
+                        else if (m != mv.end() && !m->second.first.empty()) { h->moved++; hi.to = m->second.first + "/" + Parent(m->second.second); h->movedTos[hi.to]++; }
+                        else if (yw) {
+                            const Why& y = *yw;
                             if (y.k == 'p') {   // Mydrive 를 쓰는 다른 기기가 지우거나 옮김 (가장 최근 것)
                                 h->byPc++;
                                 if (y.t >= h->pcAtMs) { h->pcAtMs = y.t; h->pcName = y.pc; h->pcAct = y.act + (y.to.empty() ? "" : " → " + Parent(y.to)); }

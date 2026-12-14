@@ -351,7 +351,7 @@ static Overall GetOverall() {
         FILETIME nf; GetSystemTimeAsFileTime(&nf);
         o.heldSince = (int64_t)((((uint64_t)nf.dwHighDateTime << 32) | nf.dwLowDateTime) / 10000ULL) - 11644473600000LL - 3600000;
         Engine::HeldDir a; a.rel = "개인개발/20261114 Mydrive/_보관"; a.n = 128; a.files = 101; a.inBin = 101; a.lostOnPC = true; a.samples = {"a.txt"};
-        Engine::HeldDir b; b.rel = "PHOTO/2025/여행"; b.n = 412; b.files = 412; b.moved = 380; b.movedTo = "사진 보관/2025/여행"; b.movedTos = {{"사진 보관/2025/여행", 300}, {"drive/04.PROJECT/2023.09 동대문도서관/D5", 80}}; b.lostOnPC = true;
+        Engine::HeldDir b; b.rel = "PHOTO/2025/여행"; b.n = 412; b.files = 412; b.moved = 380; b.movedTo = "사진 보관/2025/여행"; b.movedTos = {{"사진 보관/2025/여행", 300}, {"drive/04.PROJECT/2023.09 동대문도서관/D5", 80}}; b.movedSure = 300; b.lostOnPC = true;
         Engine::HeldDir c; c.rel = "WORKING/.20250524"; c.n = 37; c.files = 37; c.lostOnPC = false;
         o.heldDirs = {{0, b}, {0, a}, {0, c}};
     }
@@ -740,9 +740,12 @@ static std::wstring HeldVerdict(const Engine::HeldDir& d, Color* c) {
         // 간 곳이 여럿이면 줄마다 하나씩 (많은 순 3곳까지, 나머지는 '외 N곳')
         std::vector<std::pair<int, std::string>> to; for (auto& [t, c] : d.movedTos) to.push_back({c, t});
         std::sort(to.begin(), to.end(), [](auto& a, auto& b) { return a.first > b.first; });
-        if (to.size() <= 1) parts.push_back(L"옮김 " + cnt(d.moved) + L" → '" + W(d.movedTo) + L"'");
+        // 확실한지: 파일 번호·서버 기록·inode 로 찾은 것 = 확인, 이름·크기·시각만 같은 것 = 짐작 (복사해 두고 지웠을 수도)
+        int guess = d.moved - d.movedSure;
+        std::wstring sure = guess == 0 ? L" (확인)" : d.movedSure == 0 ? L" (짐작 — 같은 이름·크기·시각 파일이 있음)" : Fmt(L" (확인 %d · 짐작 %d)", d.movedSure, guess);
+        if (to.size() <= 1) parts.push_back(L"옮김 " + cnt(d.moved) + L" → '" + W(d.movedTo) + L"'" + sure);
         else {
-            parts.push_back(L"옮김 " + cnt(d.moved) + Fmt(L" → %d곳", (int)to.size()));
+            parts.push_back(L"옮김 " + cnt(d.moved) + Fmt(L" → %d곳", (int)to.size()) + sure);
             for (size_t i = 0; i < to.size() && i < 3; i++) parts.push_back(Fmt(L"      ↳ %d개 → '", to[i].first) + W(to[i].second) + L"'");
             if (to.size() > 3) { int r = 0; for (size_t i = 3; i < to.size(); i++) r += to[i].first; parts.push_back(Fmt(L"      ↳ %d개 → 그 밖 %d곳 (파일 목록에서 봄)", r, (int)to.size() - 3)); }
         }
@@ -1064,11 +1067,11 @@ static void DrawHeld(Rect r, const Overall& o) {
                 const wchar_t* wy = h.why == 'b' ? L"휴지통" : h.why == 'm' ? L"옮김" : h.why == 'o' ? L"밖으로 옮김" : h.why == 'p' ? L"다른 PC" : h.why == 'r' ? L"#recycle" : L"모름";
                 float bl2 = fr.r;
                 std::wstring wys = wy;   // 같은 파일이 있는 자리는 폴더 이름까지 (전체 경로는 마우스를 올리면)
-                if (h.why == 'm' && !h.to.empty()) { std::wstring t = W(h.to); size_t sl = t.find_last_of(L'/'); wys = L"→ " + (sl == std::wstring::npos ? t : t.substr(sl + 1)); }
+                if (h.why == 'm' && !h.to.empty()) { std::wstring t = W(h.to); size_t sl = t.find_last_of(L'/'); wys = L"→ " + (sl == std::wstring::npos ? t : t.substr(sl + 1)) + (h.sure ? L"" : L" (짐작)"); }
                 float rw = std::min(fr.w() * 0.45f, g_cv.TextWidth(SizeText(h.size) + L" · " + wys, {10.5f}) + 8);
                 g_cv.Text(SizeText(h.size) + L" · " + wys, {bl2 - rw, fr.t, bl2 - 6, fr.b}, Hex(0xFF7D838C), {10.5f, DWRITE_FONT_WEIGHT_NORMAL, ui::Right, false, true});
                 g_cv.Text(leaf, {fr.l + 2, fr.t, bl2 - rw - 2, fr.b}, col::Text(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, false, true});
-                g_cv.AddHit({fr.l, fr.t, bl2 - 4, fr.b}, 0, W(h.p) + (h.to.empty() ? L"" : L"\n같은 파일: " + W(h.to)), false);
+                g_cv.AddHit({fr.l, fr.t, bl2 - 4, fr.b}, 0, W(h.p) + (h.to.empty() ? L"" : (h.sure ? L"\n옮겨 간 곳 (확인): " : L"\n같은 이름·크기·시각 파일 (짐작 — 복사본일 수도): ") + W(h.to)), false);
                 fy += kFileH;
             }
             Rect pr{box.l + 6, fy + 1, box.r - 6, fy + 19};

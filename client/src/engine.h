@@ -152,6 +152,7 @@ public:
         int files = 0; int64_t bytes = 0;
         int inBin = 0; int64_t binAtMs = 0;           // Windows 휴지통에서 찾은 수, 가장 최근에 지운 때
         int moved = 0; std::string movedTo;           // 옮겨진 것으로 보이는 수, 가장 많이 간 "작업/폴더"
+        int movedSure = 0;                            // 그중 확실한 것 (파일 번호·서버 기록·inode 로 찾음). 나머지는 이름·크기·시각만 같음
         std::map<std::string, int> movedTos;          // 간 자리마다 개수 (여러 곳으로 흩어졌을 수 있음)
         int movedOut = 0; std::string movedOutTo;     // 동기화 밖 다른 자리로 옮김 (PC: 파일 번호로 찾음 / NAS: inode 로 찾음)
         int byPc = 0; std::string pcName, pcAct; int64_t pcAtMs = 0;   // NAS에서 사라짐: Mydrive 를 쓰는 다른 기기가 지우거나 옮김 (서버 기록)
@@ -160,7 +161,7 @@ public:
         int64_t movedBytes = 0;                       // 그중 옮겨진 것의 크기 (원인 모름 묶음 안의 옮긴 것을 따로 셈)
     };
     // 보류된 파일 하나 (화면에서 파일마다 고르기). why: 'b' 휴지통 'm' 옮김(다른 작업) 'o' 동기화 밖으로 옮김 'p' 다른 기기 'r' NAS #recycle 'u' 모름
-    struct HeldItem { std::string p, grp; bool lostOnPC = false; int64_t size = 0, mtime = 0; char why = 'u'; std::string to; };   // to: 같은 파일이 있는 자리
+    struct HeldItem { std::string p, grp; bool lostOnPC = false; int64_t size = 0, mtime = 0; char why = 'u'; std::string to; bool sure = false; };   // to: 같은 파일이 있는 자리
     std::vector<HeldItem> HeldItems(const std::string& grp, bool lostOnPC) {
         std::lock_guard<std::mutex> g(cfMu_); std::vector<HeldItem> v;
         for (auto& h : heldItems_) if (h.lostOnPC == lostOnPC && h.grp == grp) v.push_back(h);
