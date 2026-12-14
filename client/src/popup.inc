@@ -937,7 +937,7 @@ static void DrawHeld(Rect r, const Overall& o) {
         auto ob = [&](int id, Rect rc, UINT32 icon, const wchar_t* t, UINT32 c, const std::wstring& tip) {
             bool hv = g_cv.hover == id;
             if (hv) g_cv.Fill(rc, Hex((c & 0x00FFFFFF) | 0x26000000), 8);
-            g_cv.Stroke(rc, Hex(c), 8);
+            g_cv.Stroke(rc, Hex(c), 8, 1.5f);
             float tw = g_cv.TextWidth(t, {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD}) + 22, x = (rc.l + rc.r - tw) / 2;
             g_cv.Icon(icon, {x, rc.t, x + 16, rc.b}, Hex(c), 13);
             g_cv.Text(t, {x + 22, rc.t, rc.r, rc.b}, Hex(c), {12.5f, DWRITE_FONT_WEIGHT_SEMI_BOLD});
