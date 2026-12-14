@@ -91,6 +91,8 @@ class MainActivity : Activity(), Transfers.Listener {
     // ---------- 화면 부품 ----------
     private lateinit var title: TextView
     private lateinit var tabRow: LinearLayout
+    private lateinit var pinRow: LinearLayout
+    private lateinit var pinScroll: HorizontalScrollView
     private lateinit var tabScroll: HorizontalScrollView
     private lateinit var crumbs: LinearLayout
     private lateinit var crumbScroll: HorizontalScrollView
@@ -375,7 +377,10 @@ class MainActivity : Activity(), Transfers.Listener {
         tabRow = ui.row()
         tabScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(tabRow) }
         val plus = ui.iconBtn(g("plus", ui.sub), "새 탭", 40) { newTab(Loc.HOME) }
-        val tabs = ui.row(tabScroll.apply { layoutParams = ui.lp(0, weight = 1f) }, plus).apply { setBackgroundColor(ui.panel); setPadding(ui.dp(6), 0, ui.dp(4), 0) }
+        // 고정한 탭은 위 줄에 따로 (없으면 숨김)
+        pinRow = ui.row()
+        pinScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(pinRow); visibility = View.GONE }
+        val tabs = ui.col(pinScroll, ui.row(tabScroll.apply { layoutParams = ui.lp(0, weight = 1f) }, plus)).apply { setBackgroundColor(ui.panel); setPadding(ui.dp(6), 0, ui.dp(4), 0) }
 
         // 경로 막대: ← → ↑ [경로 › …] ☆
         crumbs = ui.row()
@@ -516,27 +521,31 @@ class MainActivity : Activity(), Transfers.Listener {
     private fun volTitle(root: String) = fs.volumes().firstOrNull { it.root.path == root }?.title ?: File(root).name
 
     private fun renderTabs() {
-        tabRow.removeAllViews()
+        tabRow.removeAllViews(); pinRow.removeAllViews()
+        var curCell: View? = null
         tabs.forEachIndexed { i, t ->
             val active = i == cur
-            val icon = ImageView(this).apply { setImageDrawable(tabIcon(t.loc)); layoutParams = LinearLayout.LayoutParams(ui.dp(16), ui.dp(16)) }
+            val fg = if (active) ui.accent else ui.sub
+            val icon = ImageView(this).apply { setImageDrawable(if (t.pinned) g("pin", fg) else tabIcon(t.loc)); layoutParams = LinearLayout.LayoutParams(ui.dp(15), ui.dp(15)) }
             val name = ui.label(tabTitle(t.loc), 13f, if (active) ui.text else ui.sub).apply { setSingleLine(); ellipsize = TextUtils.TruncateAt.END; maxWidth = ui.dp(150); setPadding(ui.dp(6), 0, ui.dp(2), 0) }
             val box = ui.row(icon, name)
-            if (t.pinned) box.addView(ImageView(this).apply { setImageDrawable(g("pin", if (active) ui.accent else ui.sub)); layoutParams = LinearLayout.LayoutParams(ui.dp(14), ui.dp(14)).apply { leftMargin = ui.dp(4) } })
-            if (active && !t.pinned && tabs.size > 1) box.addView(ImageView(this).apply {
-                setImageDrawable(g("close", ui.sub)); val p = ui.dp(5); setPadding(p, p, p, p); background = ui.press(null, 12)
-                layoutParams = LinearLayout.LayoutParams(ui.dp(24), ui.dp(24)).apply { leftMargin = ui.dp(2) }
+            if (active && !t.pinned && tabs.count { !it.pinned } > 1) box.addView(ImageView(this).apply {
+                setImageDrawable(g("close", ui.sub)); val p = ui.dp(4); setPadding(p, p, p, p); background = ui.press(null, 12)
+                layoutParams = LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)).apply { leftMargin = ui.dp(2) }
                 setOnClickListener { closeTab(i) }
             })
-            val bar = View(this).apply { setBackgroundColor(if (active) ui.accent else Color.TRANSPARENT); layoutParams = ui.lp(h = ui.dp(2)) }
-            val cell = ui.col(bar, box.apply { setPadding(ui.dp(10), ui.dp(7), ui.dp(8), ui.dp(9)) }).apply {
-                background = if (active) ui.round(ui.bg, 0) else ui.press(null)
+            // 알약 모양: 지금 탭은 강조색 테두리 + 옅은 바탕, 나머지는 회색 바탕
+            box.apply {
+                setPadding(ui.dp(12), ui.dp(6), ui.dp(if (active && !t.pinned) 6 else 12), ui.dp(6))
+                background = if (active) ui.round((ui.accent and 0x00FFFFFF) or 0x22000000, 18, ui.accent) else ui.press(ui.round(ui.panel2, 18), 18)
                 setOnClickListener { switchTab(i) }
                 setOnLongClickListener { tabMenu(i); true }
             }
-            tabRow.addView(cell, LinearLayout.LayoutParams(-2, -1).apply { rightMargin = ui.dp(1) })
+            (if (t.pinned) pinRow else tabRow).addView(box, LinearLayout.LayoutParams(-2, ui.dp(34)).apply { rightMargin = ui.dp(6); topMargin = ui.dp(5); bottomMargin = ui.dp(5) })
+            if (active) curCell = box
         }
-        tabRow.post { tabRow.getChildAt(cur)?.let { tabScroll.smoothScrollTo(maxOf(0, it.left - ui.dp(40)), 0) } }
+        pinScroll.visibility = if (pinRow.childCount > 0) View.VISIBLE else View.GONE
+        tabRow.post { curCell?.let { c -> (if (c.parent === pinRow) pinScroll else tabScroll).smoothScrollTo(maxOf(0, c.left - ui.dp(40)), 0) } }
     }
 
     private fun switchTab(i: Int) {
