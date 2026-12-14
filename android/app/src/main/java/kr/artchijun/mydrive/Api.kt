@@ -26,6 +26,8 @@ data class Entry(val path: String, val dir: Boolean, val size: Long, val mtimeNs
 class Api(servers: List<String>, var token: String) {
     var servers: List<String> = servers.map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }
         set(v) { field = v.map { it.trim().trimEnd('/') }.filter { it.isNotEmpty() }; active = null }
+    /** 서버 기록에 남는 이 기기 이름 (PC 보류 카드에 '누가 옮겼는지'로 보임) */
+    var deviceName = ""
     @Volatile var active: String? = null
         private set
 
@@ -82,6 +84,7 @@ class Api(servers: List<String>, var token: String) {
         c.connectTimeout = 10000; c.readTimeout = readTimeoutMs
         c.requestMethod = method
         c.setRequestProperty("Authorization", "Bearer $token")
+        if (deviceName.isNotEmpty()) c.setRequestProperty("X-Mydrive-PC", java.net.URLEncoder.encode(deviceName, "UTF-8").replace("+", "%20"))
         return c
     }
 

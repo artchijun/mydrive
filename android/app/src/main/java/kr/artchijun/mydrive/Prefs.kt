@@ -33,5 +33,5 @@ class Prefs(ctx: Context) {
     val servers: List<String> get() = listOf(home, outside).map { it.trim() }.filter { it.isNotEmpty() }
     val paired: Boolean get() = token.isNotEmpty() && servers.isNotEmpty()
 
-    fun api() = Api(servers, token)
+    fun api() = Api(servers, token).apply { deviceName = str("phoneName", android.os.Build.MODEL ?: "휴대폰").trim().take(40) }
 }
