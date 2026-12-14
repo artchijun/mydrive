@@ -351,7 +351,7 @@ static Overall GetOverall() {
         FILETIME nf; GetSystemTimeAsFileTime(&nf);
         o.heldSince = (int64_t)((((uint64_t)nf.dwHighDateTime << 32) | nf.dwLowDateTime) / 10000ULL) - 11644473600000LL - 3600000;
         Engine::HeldDir a; a.rel = "개인개발/20261114 Mydrive/_보관"; a.n = 128; a.files = 101; a.inBin = 101; a.lostOnPC = true; a.samples = {"a.txt"};
-        Engine::HeldDir b; b.rel = "PHOTO/2025/여행"; b.n = 412; b.files = 412; b.moved = 380; b.movedTo = "사진 보관/2025/여행"; b.lostOnPC = true;
+        Engine::HeldDir b; b.rel = "PHOTO/2025/여행"; b.n = 412; b.files = 412; b.moved = 380; b.movedTo = "사진 보관/2025/여행"; b.movedTos = {{"사진 보관/2025/여행", 300}, {"drive/04.PROJECT/2023.09 동대문도서관/D5", 80}}; b.lostOnPC = true;
         Engine::HeldDir c; c.rel = "WORKING/.20250524"; c.n = 37; c.files = 37; c.lostOnPC = false;
         o.heldDirs = {{0, b}, {0, a}, {0, c}};
     }
