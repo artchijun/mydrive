@@ -918,11 +918,10 @@ static const float kSubH = 21.f;
 static float HeldSubsH(const Overall& o, int k) { auto& c = HeldSubsOf(o, k); return c.v.empty() ? 0.f : kSubH * (float)c.v.size() + (c.restDirs ? 16.f : 0.f) + 4.f; }
 static float HeldRowH(const Overall& o, int k) { return 22.f + 16.f * (float)HeldLines(o.heldDirs[k].second) + HeldSubsH(o, k) + 28.f + HeldOpenH(o, k); }
 static float HeldHeight(const Overall& o) {
-    float h = 24 + 58;
+    float h = 24 + 58 + 48;
     for (int k = 0; k < (int)o.heldDirs.size(); k++) h += HeldRowH(o, k);
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     if (o.held > shown) h += 18;
-    h += 34;
     return h;
 }
 static void DrawHeld(Rect r, const Overall& o) {
@@ -930,11 +929,31 @@ static void DrawHeld(Rect r, const Overall& o) {
     Rect in = r.inset(14, 12);
     g_heldDirAbs.clear(); g_heldKey.clear(); g_hlineAt.clear();
     g_heldDrawn = o.heldDirs.size();
+    // 제목 오른쪽: 카드 전체를 한 번에 — 꽉 찬 색의 큰 단추 (아래 폴더 단추와 구분)
+    {
+        int64_t n = 0; for (auto& [ci, d] : o.heldDirs) n += d.n;
+        auto big = [&](int id, Rect rc, UINT32 icon, const wchar_t* t1, const std::wstring& t2, UINT32 base, UINT32 hov, const std::wstring& tip) {
+            bool hv = g_cv.hover == id;
+            g_cv.Fill(rc, Hex(hv ? hov : base), 8);
+            g_cv.Icon(icon, {rc.l + 8, rc.t, rc.l + 26, rc.b}, col::White(1), 14);
+            g_cv.Text(t1, {rc.l + 30, rc.t + 4, rc.r - 6, rc.t + 22}, col::White(1), {12, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+            g_cv.Text(t2, {rc.l + 30, rc.t + 21, rc.r - 6, rc.b - 3}, col::White(0.8f), {10});
+            g_cv.AddHit(rc, id, tip);
+        };
+        float bw = 112, bh = 42;
+        float bt = in.t + 24; Rect rDel{in.r - bw, bt, in.r, bt + bh}, rRes{in.r - bw * 2 - 6, bt, in.r - bw - 6, bt + bh};
+        bool pc = !o.heldDirs.empty() && o.heldDirs[0].second.lostOnPC;
+        big(H_HALLRES, rRes, 0xE777, L"전부 되살리기", Fmt(L"%lld개 ", n) + (pc ? L"PC에 다시" : L"NAS에 다시"), 0xFF2E8B57, 0xFF38A868,
+            L"아래 묶음을 모두 지금 되살립니다 (사라진 쪽에 다시 만듦)");
+        big(H_HALLDEL, rDel, 0xE74D, L"전부 지우기", Fmt(L"%lld개 ", n) + (pc ? L"NAS #recycle로" : L"PC 휴지통으로"), 0xFFC0392B, 0xFFD9473A,
+            L"아래 묶음을 모두 지금 반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle 로 가서 되살릴 수 있음)");
+        g_cv.Text(Fmt(L"%d묶음 · %lld개", (int)o.heldDirs.size(), n) + L"\n한 번에 처리", {in.l + 24, bt + 2, rRes.l - 8, bt + bh - 2}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, true, true});
+    }
     g_cv.Icon(0xE769, {in.l, in.t, in.l + 16, in.t + 20}, col::Orange(), 14);
-    g_cv.Text(Fmt(L"한 번에 %lld개가 지워져서 삭제를 멈췄습니다", o.held), {in.l + 24, in.t, in.r, in.t + 20}, Hex(0xFFFFD18A), {13, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+    g_cv.Text(Fmt(L"한 번에 %lld개가 지워져서 삭제를 멈췄습니다", o.held), {in.l + 24, in.t, in.r, in.t + 20}, Hex(0xFFFFD18A), {13, DWRITE_FONT_WEIGHT_SEMI_BOLD, ui::Left, false, true});
     g_cv.Text(std::wstring(L"지워진 폴더마다 [되살리기]·[지우기]를 누르세요 (누르면 바로 진행). ▸ 를 누르면 파일 이름을 봅니다. 다른 동기화는 계속합니다.") + (o.heldSince ? L" 처음 알아챈 때 " + WhenAgo(o.heldSince) : L""),
-              {in.l + 24, in.t + 22, in.r, in.t + 54}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, true, true});
-    float ry = in.t + 58;
+              {in.l + 24, in.t + 22 + 48, in.r, in.t + 54 + 48}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, true, true});
+    float ry = in.t + 58 + 48;
     for (int k = 0; k < (int)o.heldDirs.size(); k++) {
         auto& [ci, d] = o.heldDirs[k];
         std::wstring abs = LocalPathOf(ConnName(ci), W(d.rel));
@@ -1045,15 +1064,6 @@ static void DrawHeld(Rect r, const Overall& o) {
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     g_heldShownN = shown;
     if (o.held > shown) { g_cv.Text(Fmt(L"외 %lld개는 이것을 처리한 뒤 다시 보여 드립니다", o.held - shown), {in.l + 24, ry, in.r, ry + 16}, col::Muted(), {10.5f}); ry += 18; }
-    // 카드 전체: 보이는 묶음 전부를 한 번에
-    {
-        float by = ry + 6;
-        float bw1 = BtnW(L"전부 되살리기", 0xE777, 11, 8), bw2 = BtnW(L"전부 지우기", 0xE74D, 11, 8);
-        Rect rRes{in.r - bw1 - bw2 - 6, by, in.r - bw2 - 6, by + 24}, rDel{in.r - bw2, by, in.r, by + 24};
-        g_cv.Text((o.heldDirs.size() > 1 ? Fmt(L"위 %d묶음 · %lld개 전부", (int)o.heldDirs.size(), shown) : Fmt(L"%lld개 전부", shown)), {in.l + 6, by, rRes.l - 8, by + 24}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
-        Btn(H_HALLRES, rRes, L"전부 되살리기", 0xE777, L"위의 묶음을 모두 지금 되살립니다 (사라진 쪽에 다시 만듦)", 0, 11);
-        Btn(H_HALLDEL, rDel, L"전부 지우기", 0xE74D, L"위의 묶음을 모두 지금 반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle 로 가서 되살릴 수 있음)", 0, 11);
-    }
     // ('그중 N개는 … 옮겨진 것으로 보입니다' 줄은 묶음마다 '옮김 N개 → …' 와 겹쳐서 뺌)
 }
 
