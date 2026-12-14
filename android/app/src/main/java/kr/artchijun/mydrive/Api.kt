@@ -168,6 +168,7 @@ class Api(servers: List<String>, var token: String) {
         val part = File(dest.path + ".part")
         val stamp = File(dest.path + ".part.id")
         val sig = "${e.size}:${e.mtimeNs}"
+        if (e.size >= splitMin) { splitDownload(root, e, dest, part, stamp, sig, progress, canceled); return }
         if (!(part.exists() && stamp.exists() && stamp.readText() == sig)) { part.delete(); stamp.writeText(sig) }
         var tries = 0
         while (true) {
@@ -203,6 +204,74 @@ class Api(servers: List<String>, var token: String) {
                 active = null; Thread.sleep(1500L * tries)   // 잠깐 끊김: 다시 골라 이어 받기
             }
         }
+    }
+
+    /** 이 크기부터 나눠 받기 (조각 8 MB 를 4개씩 함께) */
+    var splitMin = 24L * 1024 * 1024
+    private val splitChunk = 8L * 1024 * 1024
+
+    /**
+     * 나눠 받기: 파일 크기만큼 .part 를 만들어 두고 조각마다 Range 로 받아 제자리에 씀.
+     * 다 받은 조각 번호는 .part.id 둘째 줄에 적어 두어 끊겨도 남은 조각만 받음.
+     * 조각마다 Last-Modified 가 첫 조각과 다르면 그사이 NAS 파일이 바뀐 것 → 처음부터.
+     */
+    private fun splitDownload(root: String, e: Entry, dest: File, part: File, stamp: File, sig: String, progress: (Long, Long) -> Unit, canceled: () -> Boolean) {
+        val n = ((e.size + splitChunk - 1) / splitChunk).toInt()
+        val done = BooleanArray(n)
+        val lines = try { if (part.exists() && part.length() == e.size) stamp.readLines() else emptyList() } catch (x: Exception) { emptyList() }
+        if (lines.firstOrNull() == "$sig split") lines.getOrNull(1)?.split(',')?.forEach { it.toIntOrNull()?.let { i -> if (i in 0 until n) done[i] = true } }
+        else { part.delete(); stamp.writeText("$sig split\n") }
+        RandomAccessFile(part, "rw").use { if (it.length() != e.size) it.setLength(e.size) }
+        fun len(i: Int) = minOf(splitChunk, e.size - i * splitChunk)
+        val got = java.util.concurrent.atomic.AtomicLong((0 until n).filter { done[it] }.sumOf { len(it) })
+        val next = java.util.concurrent.atomic.AtomicInteger(0)
+        val err = java.util.concurrent.atomic.AtomicReference<Exception?>(null)
+        var lastMod: String? = null
+        val lock = Any()
+        fun saveStamp() = synchronized(lock) { stamp.writeText("$sig split\n" + (0 until n).filter { done[it] }.joinToString(",")) }
+        fun one(i: Int) {
+            val from = i * splitChunk; val to = from + len(i) - 1
+            var tries = 0
+            while (true) {
+                try {
+                    val c = open("GET", "/v1/file", mapOf("root" to root, "path" to e.path), 60000)
+                    c.setRequestProperty("Range", "bytes=$from-$to")
+                    if (c.responseCode != 206) { readBody(c); throw IOException("나눠 받기를 서버가 받지 않음 (${c.responseCode})") }
+                    val lm = c.getHeaderField("Last-Modified") ?: ""
+                    synchronized(lock) { if (lastMod == null) lastMod = lm else if (lastMod != lm) { stamp.delete(); throw ApiException(409, "conflict", "받는 사이 NAS 파일이 바뀜") } }
+                    var w = 0L
+                    RandomAccessFile(part, "rw").use { out ->
+                        out.seek(from)
+                        c.inputStream.use { inp ->
+                            val buf = ByteArray(256 * 1024)
+                            while (w < len(i)) {
+                                if (canceled() || err.get() != null) throw Canceled()
+                                val k = inp.read(buf, 0, minOf(buf.size.toLong(), len(i) - w).toInt()); if (k < 0) break
+                                out.write(buf, 0, k); w += k; progress(got.addAndGet(k.toLong()), e.size)
+                            }
+                        }
+                    }
+                    if (w != len(i)) { got.addAndGet(-w); throw IOException("조각이 덜 옴 ($w / ${len(i)})") }
+                    synchronized(lock) { done[i] = true }; saveStamp()
+                    return
+                } catch (x: ApiException) { throw x } catch (x: Canceled) { throw x } catch (x: IOException) {
+                    if (++tries >= 4) throw x
+                    Thread.sleep(1500L * tries)
+                }
+            }
+        }
+        val ts = (0 until 4).map { Thread {
+            try { while (err.get() == null && !canceled()) { val i = next.getAndIncrement(); if (i >= n) break; if (!done[i]) one(i) } }
+            catch (x: Exception) { err.compareAndSet(null, x) }
+        }.apply { start() } }
+        ts.forEach { it.join() }
+        err.get()?.let { if (it is Canceled && canceled()) throw it; if (it !is Canceled) throw it }
+        if (canceled()) throw Canceled()
+        if (done.any { !it }) throw IOException("덜 받은 조각이 있음")
+        dest.delete()
+        if (!part.renameTo(dest)) throw IOException("저장하지 못함")
+        stamp.delete()
+        if (e.mtimeNs > 0) dest.setLastModified(e.mtimeNs / 1_000_000)
     }
 
     /**

@@ -189,7 +189,7 @@ object Sync {
         val ups = HashMap<String, String>()   // 이어 올리기 번호
         val lf = HashMap<String, L>(); val ld = HashSet<String>()
         val rf = HashMap<String, Entry>(); val rd = HashSet<String>()
-        var nMk = 0; var nUp = 0; var nDown = 0; var nDelL = 0; var nDelR = 0; var nConf = 0; var nFail = 0; var held = 0
+        var nMk = 0; var nMv = 0; var nUp = 0; var nDown = 0; var nDelL = 0; var nDelR = 0; var nConf = 0; var nFail = 0; var held = 0
         val errs = ArrayList<String>()
         var lastSave = System.currentTimeMillis()
 
@@ -354,6 +354,47 @@ object Sync {
                 }
             }
 
+            // 2.5) 옮김 찾기 (양방향만): 한쪽에서 사라진 것과 크기·시각이 같은 새 것이 생겼으면 지우고 새로 옮기지 않고 그 자리로 옮김
+            val mvR = ArrayList<Pair<String, String>>()   // 휴대폰에서 옮김 → NAS 에서도 옮김 (from, to)
+            val mvL = ArrayList<Pair<String, String>>()   // NAS 에서 옮김 → 휴대폰에서도 옮김
+            if (both) {
+                fun subKey(m: Map<String, Pair<Long, Long>>, d: String) = m.filterKeys { under(it, d) }.mapKeys { it.key.removePrefix("$d/") }
+                // 폴더 통째로: 지워질 폴더 d 와 새 폴더 d2 의 파일 (이름·크기·시각) 이 모두 같으면
+                val baseL = base.filter { !it.value.d }.mapValues { it.value.ls to it.value.lm }
+                val baseR = base.filter { !it.value.d }.mapValues { it.value.rs to it.value.rm }
+                val nowL = lf.mapValues { it.value.size to it.value.m }
+                val nowR = rf.mapValues { it.value.size to it.value.mtimeNs }
+                for (d in delDirR.toList()) {
+                    val want = subKey(baseL, d); if (want.isEmpty()) continue
+                    val d2 = mkR.firstOrNull { c -> mkR.none { c != it && under(c, it) } && subKey(nowL, c) == want } ?: continue
+                    delDirR -= d; mkR.removeAll { it == d2 || under(it, d2) }; acts.removeAll { under(it.rel, d2) }
+                    mvR += d to d2
+                }
+                for (d in delDirL.toList()) {
+                    val want = subKey(baseR, d); if (want.isEmpty()) continue
+                    val d2 = mkL.firstOrNull { c -> mkL.none { c != it && under(c, it) } && subKey(nowR, c) == want } ?: continue
+                    delDirL -= d; mkL.removeAll { it == d2 || under(it, d2) }; acts.removeAll { under(it.rel, d2) }
+                    mvL += d to d2
+                }
+                // 파일 하나씩: 같은 이름을 먼저, 없으면 크기·시각이 같은 것 하나
+                val newUp = acts.filter { (it as? Act.Up)?.cond == "none" && base[it.rel] == null }.associateBy { it.rel }.toMutableMap()
+                for (dr in acts.filterIsInstance<Act.DelR>()) {
+                    val b = base[dr.rel] ?: continue; if (b.ls <= 0) continue
+                    val n = dr.rel.substringAfterLast('/')
+                    val c = newUp.keys.filter { k -> lf[k]?.let { it.size == b.ls && it.m == b.lm } == true }
+                    val to = c.firstOrNull { it.substringAfterLast('/') == n } ?: c.singleOrNull() ?: continue
+                    newUp.remove(to); acts.remove(dr); acts.removeAll { it is Act.Up && it.rel == to }; mvR += dr.rel to to
+                }
+                val newDown = acts.filter { (it as? Act.Down)?.trashOld == false && base[it.rel] == null }.associateBy { it.rel }.toMutableMap()
+                for (dl in acts.filterIsInstance<Act.DelL>()) {
+                    val b = base[dl.rel] ?: continue; if (b.rs <= 0) continue
+                    val n = dl.rel.substringAfterLast('/')
+                    val c = newDown.keys.filter { k -> rf[k]?.let { it.size == b.rs && it.mtimeNs == b.rm } == true }
+                    val to = c.firstOrNull { it.substringAfterLast('/') == n } ?: c.singleOrNull() ?: continue
+                    newDown.remove(to); acts.remove(dl); acts.removeAll { it is Act.Down && it.rel == to }; mvL += dl.rel to to
+                }
+            }
+
             // 3) 한 번에 많이 지우게 되면 멈춤 (휴대폰 폴더를 잘못 비웠거나 저장소가 빠졌을 때 NAS 를 비우지 않게)
             val dels = acts.count { it is Act.DelL || it is Act.DelR } +
                 (delDirL + delDirR).sumOf { d -> base.keys.count { !base[it]!!.d && under(it, d) } }
@@ -365,13 +406,28 @@ object Sync {
             }
 
             // 4) 하기: 폴더 지우기·만들기는 차례로, 파일은 설정한 수만큼 함께
-            pr.total = acts.size + delDirL.size + delDirR.size + mkL.size + mkR.size
+            pr.total = acts.size + delDirL.size + delDirR.size + mkL.size + mkR.size + mvR.size + mvL.size
             for (d in delDirL) step(d) { fs.toTrash(File(top, d)); dropUnder(d); nDelL++ }
             for (d in delDirR) step(d) { api.delete(p.root, rp(d)); Sync.mark(p.root + "\u0000" + rp(d)); dropUnder(d); nDelR++ }
             for (d in mkL) step(d) { Sync.mark("L\u0000" + File(top, d).path); File(top, d).mkdirs(); nMk++; synchronized(base) { base[d] = Rec(0, 0, 0, 0, true) } }
             for (d in mkR) step(d) {
                 try { api.mkdir(p.root, rp(d)) } catch (e: ApiException) { if (e.status != 409) throw e }
                 Sync.mark(p.root + "\u0000" + rp(d)); nMk++; synchronized(base) { base[d] = Rec(0, 0, 0, 0, true) }
+            }
+            // 옮김: 기준의 이름도 함께 바꿈 (다시 받거나 올리지 않음)
+            fun rekey(from: String, to: String) = synchronized(base) {
+                for (k in base.keys.filter { it == from || under(it, from) }) base.remove(k)?.let { base[to + k.removePrefix(from)] = it }
+            }
+            for ((a, b) in mvR) step(b) {
+                Sync.mark(p.root + "\u0000" + rp(a)); Sync.mark(p.root + "\u0000" + rp(b))
+                api.move(p.root, rp(a), rp(b)); rekey(a, b); synchronized(errs) { nMv++ }
+            }
+            for ((a, b) in mvL) step(b) {
+                val fa = File(top, a); val fb = File(top, b)
+                Sync.mark("L\u0000" + fa.path); Sync.mark("L\u0000" + fb.path)
+                fb.parentFile?.mkdirs()
+                if (fb.exists() || !fa.renameTo(fb)) throw IOException("휴대폰에서 옮기지 못함")
+                fs.scan(fa); fs.scan(fb); rekey(a, b); synchronized(errs) { nMv++ }
             }
             pr.phase = "옮기는 중"
             val pool = Executors.newFixedThreadPool(par)
@@ -386,7 +442,7 @@ object Sync {
             val parts = listOfNotNull(
                 nUp.takeIf { it > 0 }?.let { "올림 $it" }, nDown.takeIf { it > 0 }?.let { "받음 $it" },
                 (nDelL + nDelR).takeIf { it > 0 }?.let { "지움 $it" }, nConf.takeIf { it > 0 }?.let { "충돌 $it (둘 다 남김)" },
-                nMk.takeIf { it > 0 }?.let { "새 폴더 $it" }, nFail.takeIf { it > 0 }?.let { "실패 $it" }, held.takeIf { it > 0 }?.let { "지우기 멈춤 $it" })
+                nMv.takeIf { it > 0 }?.let { "자리 옮김 $it" }, nMk.takeIf { it > 0 }?.let { "새 폴더 $it" }, nFail.takeIf { it > 0 }?.let { "실패 $it" }, held.takeIf { it > 0 }?.let { "지우기 멈춤 $it" })
             android.util.Log.i("MydriveSync", "${p.name}: 끝 — 휴대폰 ${lf.size}개 · NAS ${rf.size}개 · " + parts.joinToString())
             val text = (if (parts.isEmpty()) "바뀐 것 없음" else parts.joinToString(" · ")) + (errs.firstOrNull()?.let { " — $it" } ?: "")
             return Result(text, nFail, held)
