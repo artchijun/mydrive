@@ -922,7 +922,7 @@ static float HeldHeight(const Overall& o) {
     for (int k = 0; k < (int)o.heldDirs.size(); k++) h += HeldRowH(o, k);
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     if (o.held > shown) h += 18;
-    if (o.heldDirs.size() > 1) h += 34;
+    h += 34;
     return h;
 }
 static void DrawHeld(Rect r, const Overall& o) {
@@ -991,7 +991,8 @@ static void DrawHeld(Rect r, const Overall& o) {
         // ▸ 개수 · 쪽 · 크기 · 예시 + [모두 되살리기][모두 지우기]
         float by = ly + 2;
         float bl = in.r;
-        if (HeldBusy(lk)) { g_cv.Text(L"처리 중…", {in.r - 80, by, in.r, by + 22}, col::Muted(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right}); bl = in.r - 84; }
+        if (o.heldDirs.size() <= 1) {}   // 묶음이 하나면 맨 아래 [전부 …] 로 충분
+        else if (HeldBusy(lk)) { g_cv.Text(L"처리 중…", {in.r - 80, by, in.r, by + 22}, col::Muted(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right}); bl = in.r - 84; }
         else {
             bool multi = !HeldSubsOf(o, k).v.empty();
             const wchar_t* lr = multi ? L"모두 되살리기" : L"되살리기"; const wchar_t* ld = multi ? L"모두 지우기" : L"지우기";
@@ -1045,11 +1046,11 @@ static void DrawHeld(Rect r, const Overall& o) {
     g_heldShownN = shown;
     if (o.held > shown) { g_cv.Text(Fmt(L"외 %lld개는 이것을 처리한 뒤 다시 보여 드립니다", o.held - shown), {in.l + 24, ry, in.r, ry + 16}, col::Muted(), {10.5f}); ry += 18; }
     // 카드 전체: 보이는 묶음 전부를 한 번에
-    if (o.heldDirs.size() > 1) {
+    {
         float by = ry + 6;
         float bw1 = BtnW(L"전부 되살리기", 0xE777, 11, 8), bw2 = BtnW(L"전부 지우기", 0xE74D, 11, 8);
         Rect rRes{in.r - bw1 - bw2 - 6, by, in.r - bw2 - 6, by + 24}, rDel{in.r - bw2, by, in.r, by + 24};
-        g_cv.Text(Fmt(L"위 %d묶음 · %lld개 전부", (int)o.heldDirs.size(), shown), {in.l + 6, by, rRes.l - 8, by + 24}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
+        g_cv.Text((o.heldDirs.size() > 1 ? Fmt(L"위 %d묶음 · %lld개 전부", (int)o.heldDirs.size(), shown) : Fmt(L"%lld개 전부", shown)), {in.l + 6, by, rRes.l - 8, by + 24}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
         Btn(H_HALLRES, rRes, L"전부 되살리기", 0xE777, L"위의 묶음을 모두 지금 되살립니다 (사라진 쪽에 다시 만듦)", 0, 11);
         Btn(H_HALLDEL, rDel, L"전부 지우기", 0xE74D, L"위의 묶음을 모두 지금 반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle 로 가서 되살릴 수 있음)", 0, 11);
     }
