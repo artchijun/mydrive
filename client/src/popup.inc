@@ -943,9 +943,9 @@ static void DrawHeld(Rect r, const Overall& o) {
         float bw = 112, bh = 42;
         float bt = in.t + 24; Rect rDel{in.r - bw, bt, in.r, bt + bh}, rRes{in.r - bw * 2 - 6, bt, in.r - bw - 6, bt + bh};
         bool pc = !o.heldDirs.empty() && o.heldDirs[0].second.lostOnPC;
-        big(H_HALLRES, rRes, 0xE777, L"전부 되살리기", Fmt(L"%lld개 ", n) + (pc ? L"PC에 다시" : L"NAS에 다시"), 0xFF2E8B57, 0xFF38A868,
+        big(H_HALLRES, rRes, 0xE777, L"전부 되살리기", std::wstring(pc ? L"PC에 다시 만듦" : L"NAS에 다시 올림"), 0xFF2E8B57, 0xFF38A868,
             L"아래 묶음을 모두 지금 되살립니다 (사라진 쪽에 다시 만듦)");
-        big(H_HALLDEL, rDel, 0xE74D, L"전부 지우기", Fmt(L"%lld개 ", n) + (pc ? L"NAS #recycle로" : L"PC 휴지통으로"), 0xFFC0392B, 0xFFD9473A,
+        big(H_HALLDEL, rDel, 0xE74D, L"전부 지우기", std::wstring(pc ? L"NAS #recycle로" : L"PC 휴지통으로"), 0xFFC0392B, 0xFFD9473A,
             L"아래 묶음을 모두 지금 반대쪽에서도 지웁니다 (PC는 휴지통, NAS는 #recycle 로 가서 되살릴 수 있음)");
         g_cv.Text(Fmt(L"%d묶음 · %lld개", (int)o.heldDirs.size(), n) + L"\n한 번에 처리", {in.l + 24, bt + 2, rRes.l - 8, bt + bh - 2}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, true, true});
     }
