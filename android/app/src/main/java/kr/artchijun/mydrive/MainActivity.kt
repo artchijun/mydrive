@@ -735,7 +735,7 @@ class MainActivity : Activity(), Transfers.Listener {
                     if (on) setStroke(ui.dp(2), ui.accent)
                 }, 16)
                 contentDescription = "정렬: " + n + (if (on) (if (sortDesc) " (내림차순, 누르면 반대로)" else " (오름차순, 누르면 반대로)") else "")
-                layoutParams = ui.lp().apply { rightMargin = ui.dp(6) }
+                layoutParams = LinearLayout.LayoutParams(-2, -2).apply { rightMargin = ui.dp(6) }   // 글자만큼 (넓게 늘어나지 않게)
                 setOnClickListener {
                     if (sortBy == i) sortDesc = !sortDesc else { sortBy = i; sortDesc = i == 1 || i == 2 }
                     rememberScroll(); drawSortChips(); load()
