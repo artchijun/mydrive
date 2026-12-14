@@ -116,6 +116,9 @@ class MainActivity : Activity(), Transfers.Listener {
     // 동기화 폴더(또는 그 안)를 볼 때 목록 아래(상태줄 위)에 뜨는 얇은 줄: ⟳ 언제 · 지난 결과(또는 진행) [동기화]
     //   이름·방향은 줄을 길게 누르거나 눌러서 여는 동기화 설정에서
     private lateinit var syncBar: LinearLayout
+    private lateinit var pathSync: ImageView            // 주소 줄 오른쪽 작은 동기화 단추 (동기화 폴더에서만)
+    private var pathSpin: android.animation.ObjectAnimator? = null
+    private var pathHeld = false                        // 지울 것이 많아 멈춤 → 단추를 누르면 동기화 설정으로
     private lateinit var syncTitle: TextView
     private lateinit var syncSub: TextView
     private lateinit var syncProg: ProgressBar
@@ -279,8 +282,9 @@ class MainActivity : Activity(), Transfers.Listener {
 
     private fun updateSyncBar() {
         val ps = syncHere
-        if (ps.isEmpty()) { syncBar.visibility = View.GONE; syncWasBusy = false; return }
-        syncBar.visibility = View.VISIBLE
+        if (ps.isEmpty()) { syncBar.visibility = View.GONE; pathSync.visibility = View.GONE; pathSpin?.cancel(); pathSpin = null; pathSync.rotation = 0f; syncWasBusy = false; return }
+        syncBar.visibility = View.GONE   // 아래 막대는 쓰지 않음: 주소 줄의 작은 단추로 (상태는 단추를 길게 누르거나 설명으로)
+        pathSync.visibility = View.VISIBLE
         val p = ps.first(); val l = tab.loc
         val top = if (l.kind == "local") fs.file(l).path == p.local else l.path == p.rpath
         syncTitle.text = (if (top) "동기화 폴더" else "동기화 폴더 ‘${p.name}’ 안") + " · " + SyncActivity.DIR_SHORT[p.dir] + " · " + (if (p.on) SyncActivity.whenText(p) else "꺼 둠") +
@@ -310,6 +314,15 @@ class MainActivity : Activity(), Transfers.Listener {
                 else -> "$t · ${st.msg}"
             } + (if (!p.on) " · 자동 꺼 둠" else "")
         }
+        // 주소 줄 단추: 도는 중이면 돌고, 문제(오류·지울 것이 많아 멈춤)면 빨강
+        val stNow = Sync.status(this, p.id)
+        pathHeld = !busy && stNow.held > 0
+        pathSync.setImageDrawable(g("sync", if (!busy && (stNow.err || stNow.held > 0)) ui.red else ui.accent))
+        pathSync.contentDescription = syncTitle.text.toString() + " — " + syncSub.text + " (누르면 지금 동기화, 길게 누르면 설정)"
+        if (busy && pathSpin == null) pathSpin = android.animation.ObjectAnimator.ofFloat(pathSync, View.ROTATION, 0f, 360f).apply {
+            duration = 1000; repeatCount = android.animation.ValueAnimator.INFINITE; interpolator = android.view.animation.LinearInterpolator(); start()
+        }
+        if (!busy && pathSpin != null) { pathSpin?.cancel(); pathSpin = null; pathSync.rotation = 0f }
         val finished = syncWasBusy && !busy
         syncWasBusy = busy
         if (finished) load()   // 방금 끝남 → 이 폴더 목록 새로 고침 (받은·지운 파일이 보이게)
@@ -365,7 +378,12 @@ class MainActivity : Activity(), Transfers.Listener {
         val crumbBox = FrameLayout(this).apply { background = ui.round(ui.panel2, 6); setPadding(ui.dp(4), 0, ui.dp(4), 0); addView(crumbScroll) }
         // 앞·뒤·위·즐겨찾기 단추는 두지 않음 (뒤로는 휴대폰 뒤로 단추, 위로는 경로 조각, 즐겨찾기는 ⋮ 메뉴). 홈 단추만 늘 보임
         val homeBtn = ui.iconBtn(g("home"), "홈", 40) { if (tab.loc.kind != "home") navigate(Loc.HOME) }
-        pathBar = ui.row(homeBtn, crumbBox.apply { layoutParams = ui.lp(0, ui.dp(36), 1f).apply { leftMargin = ui.dp(4) } }).apply {
+        // 동기화 폴더면 주소 줄 끝에 작은 동기화 단추: 누르면 지금 맞춤, 길게 누르면 동기화 설정. 도는 중엔 돌고, 문제가 있으면 빨강
+        pathSync = ui.iconBtn(g("sync", ui.accent), "지금 동기화", 36) { if (pathHeld) SyncActivity.open(this) else syncHereNow() }.apply {   // 빨강(멈춤)이면 확인하러
+            visibility = View.GONE
+            setOnLongClickListener { SyncActivity.open(this@MainActivity); true }
+        }
+        pathBar = ui.row(homeBtn, crumbBox.apply { layoutParams = ui.lp(0, ui.dp(36), 1f).apply { leftMargin = ui.dp(4) } }, pathSync).apply {
             setBackgroundColor(ui.bg); setPadding(ui.dp(6), ui.dp(6), ui.dp(10), ui.dp(6))
         }
 
