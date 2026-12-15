@@ -1,4 +1,4 @@
-// app.cpp — Mydrive 트레이 앱 (주 창 · 설정 창 · 트레이 아이콘)
+﻿// app.cpp — Mydrive 트레이 앱 (주 창 · 설정 창 · 트레이 아이콘)
 #include "engine.h"
 #include "webdrive.h"
 #include "../third_party/json.hpp"
@@ -187,7 +187,7 @@ static void LoadCfg() {
     if (!g_cfg.conns.empty() && GetFileAttributesW(CfgLastPath().c_str()) == INVALID_FILE_ATTRIBUTES)
         CopyFileW(CfgPath().c_str(), CfgLastPath().c_str(), TRUE);
 }
-static void SaveCfg() {
+static json CfgJson() {
     json j;
     j["server"] = U(g_cfg.server); j["serverAlt"] = U(g_cfg.serverAlt); j["token"] = g_cfg.token; j["pairUser"] = g_cfg.pairUser; j["massDeleteLimit"] = g_cfg.limit; j["startWithWindows"] = g_cfg.startup;
     j["excludes"] = U(g_cfg.excludes); j["maxFileSizeMB"] = g_cfg.maxSizeMB; j["autoFreeDays"] = g_cfg.autoFreeDays;
@@ -196,7 +196,10 @@ static void SaveCfg() {
     j["connections"] = json::array();
     for (auto& c : g_cfg.conns)
         j["connections"].push_back({{"name", c.name}, {"local", U(c.local)}, {"skipDirs", c.skip}, {"priorityDirs", c.prio}, {"onDemand", c.onDemand}, {"keepDirs", c.keep}, {"mode", c.web ? "webdrive" : "sync"}, {"mount", U(c.mount)}, {"label", U(c.label)}, {"off", c.off}, {"paused", c.paused}, {"pauseUntil", c.pauseUntil}, {"every", c.every}, {"dailyAt", c.dailyAt}, {"idlePc", c.idlePc}, {"idlePcMin", c.idlePcMin}, {"idleDisk", c.idleDisk}, {"condMax", c.condMax}, {"condMaxMin", c.condMaxMin}});
-    std::string s = j.dump(2);
+    return j;
+}
+static void SaveCfg() {
+    std::string s = CfgJson().dump(2);
     std::wstring tmp = CfgPath() + L".tmp";
     FILE* f = _wfopen(tmp.c_str(), L"wb");
     if (!f) return;
@@ -542,6 +545,7 @@ static const COLORREF kBg = RGB(0x1F, 0x23, 0x2B), kEdit = RGB(0x2A, 0x2E, 0x37)
                       kAccent = RGB(0x3B, 0x6F, 0xD9), kText = RGB(0xED, 0xEF, 0xF4), kMuted = RGB(0x8C, 0x93, 0xA3), kSub = RGB(0xB4, 0xBA, 0xC6);
 static HBRUSH g_brDark, g_brEdit;
 static int s_tabSel = 0;
+static std::wstring SummaryOf(int i);   // 설정 '한눈에 보기' 카드 글 (아래)
 static int s_dlgTab = 0;   // 동기화 작업 창의 탭 (0 폴더 1 받는 방식 2 일반)
 static void DarkWindow(HWND h) {
     BOOL d = TRUE; DwmSetWindowAttribute(h, 20, &d, sizeof d);
@@ -625,6 +629,37 @@ static void DrawDark(DRAWITEMSTRUCT* d) {
         RECT gr{x0, r.top, x0 + gw, r.bottom}; DrawTextW(dc, txt, 1, &gr, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
         SelectObject(dc, g_font);
         RECT lr{x0 + gw + gap, r.top, r.right, r.bottom}; DrawTextW(dc, lab.c_str(), -1, &lr, DT_LEFT | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, of); DeleteObject(icf);
+        return;
+    }
+    if (GetPropW(d->hwndItem, L"chip")) {   // 설정 창 칩: 알약 모양, 고른 것은 파란 바탕
+        bool on = GetPropW(d->hwndItem, L"chipon") != nullptr;
+        HBRUSH pb = CreateSolidBrush(kBg); FillRect(dc, &r, pb); DeleteObject(pb);
+        FillRound(dc, r, on ? kAccent : down ? RGB(0x3A, 0x40, 0x4C) : RGB(0x2C, 0x32, 0x3C), r.bottom - r.top);
+        if (focus) { RECT fr = r; InflateRect(&fr, -1, -1); HBRUSH fb = CreateSolidBrush(RGB(0x8F, 0xB4, 0xFF)); FrameRect(dc, &fr, fb); DeleteObject(fb); }
+        SelectObject(dc, on ? g_fontBold : g_font); SetTextColor(dc, on ? RGB(255, 255, 255) : RGB(0xCF, 0xD5, 0xDC));
+        DrawTextW(dc, txt, -1, &r, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, of);
+        return;
+    }
+    if (int sc = (int)(INT_PTR)GetPropW(d->hwndItem, L"sumcard")) {   // 설정 '한눈에 보기' 카드: 아이콘 + 제목 + 지금 값 두 줄
+        HBRUSH pb = CreateSolidBrush(kBg); FillRect(dc, &r, pb); DeleteObject(pb);
+        FillRound(dc, r, down ? RGB(0x3A, 0x45, 0x58) : RGB(0x30, 0x36, 0x42), S(12));
+        RECT in{r.left + 1, r.top + 1, r.right - 1, r.bottom - 1};
+        FillRound(dc, in, down ? RGB(0x2A, 0x33, 0x44) : RGB(0x22, 0x26, 0x2E), S(11));
+        wchar_t ic = (wchar_t)(INT_PTR)GetPropW(d->hwndItem, L"icon");
+        RECT ib{r.left + S(12), r.top + S(12), r.left + S(40), r.top + S(40)}; FillRound(dc, ib, RGB(0x2A, 0x3B, 0x5A), S(8));
+        HFONT icf = CreateFontW(-S(15), 0, 0, 0, FW_NORMAL, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, ui::IconFont());
+        SelectObject(dc, icf); SetTextColor(dc, RGB(0x8F, 0xB4, 0xFF)); DrawTextW(dc, &ic, 1, &ib, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        SelectObject(dc, g_fontBold); SetTextColor(dc, kText);
+        RECT tr{r.left + S(50), r.top + S(12), r.right - S(26), r.top + S(40)}; DrawTextW(dc, txt, -1, &tr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+        SelectObject(dc, icf); SetTextColor(dc, kMuted);
+        RECT ar{r.right - S(28), r.top + S(12), r.right - S(10), r.top + S(40)}; DrawTextW(dc, L"\xE76C", 1, &ar, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+        std::wstring sm = SummaryOf(sc - 1), l1 = sm, l2; if (auto k = sm.find(L'\n'); k != std::wstring::npos) { l1 = sm.substr(0, k); l2 = sm.substr(k + 1); }
+        SelectObject(dc, g_fontSmall); SetTextColor(dc, kSub);
+        RECT s1{r.left + S(14), r.top + S(44), r.right - S(10), r.top + S(60)}; DrawTextW(dc, l1.c_str(), -1, &s1, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
+        SetTextColor(dc, kMuted);
+        RECT s2{r.left + S(14), r.top + S(60), r.right - S(10), r.bottom - S(2)}; DrawTextW(dc, l2.c_str(), -1, &s2, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX);
         SelectObject(dc, of); DeleteObject(icf);
         return;
     }
@@ -732,9 +767,18 @@ static HWND s_sk[5];   // 맞추지 않을 임시·시스템 파일 종류
 static void OpenTask(HWND owner, int idx);   // 동기화 작업 만들기(-1) / 편집   // 탐색기 상태 아이콘 설명
 static std::vector<std::wstring> s_names;   // NAS 폴더 이름 ([연결 시험] 때 받아 둠)   // 고른 짝의 PC 폴더 · 제목 · 빈 목록 안내
 static HWND s_pick, s_pickInfo, s_prio, s_high, s_excl, s_maxsize, s_quiet, s_defer, s_rescan, s_up, s_down;
-static const int kPages = 6;   // 0 서버 연결 1 동기화 작업 2 규칙 3 속도와 시작 4 업데이트 5 탐색기 아이콘
+static const int kPages = 7;   // 0 서버 연결 1 동기화 작업 2 규칙 3 속도와 시작 4 업데이트 5 탐색기 아이콘 6 요약(맨 위)
 static std::vector<HWND> s_descs, s_labels, s_heads, s_lines, s_page[kPages];
 static HWND s_panel[kPages];
+// 요약 카드 (요약 면): 묶음마다 지금 값 두 줄, 누르면 그 묶음으로
+static HWND s_sum[kPages];
+// 칩 고르기: 숫자 칸 대신 자주 쓰는 값. '직접…'을 누를 때만 숫자 칸이 보임
+struct ChipSet { HWND edit = nullptr, unit = nullptr; std::vector<int> vals; std::vector<HWND> btns; bool custom = false; };
+static std::vector<ChipSet> s_chips;
+// 바로 적용: 바꾸면 잠시 뒤 저장 (연결·작업·규칙이 바뀐 때만 동기화를 다시 시작), [되돌리기]는 창을 연 때로
+static bool s_ready = false;
+static AppCfg s_orig;
+static void ScheduleApply();
 static int s_panelH[kPages];
 static int s_curPage = 0, s_sel = -1, s_cx = 0, s_cw = 0, s_sideW = 0, s_barH = 0;
 static size_t s_mark = 0;          // Field: 이 번호부터가 이번 항목의 컨트롤 (이름 아래로 내림)
@@ -790,6 +834,7 @@ static void FillConnList() {
     InvalidateRect(s_list, nullptr, TRUE);
     s_filling = false;
     FitConnList();
+    ScheduleApply();   // 작업을 더하거나 지우거나 순서를 바꿈
 }
 static void FillRound(HDC dc, RECT r, COLORREF c, int rad);
 struct TaskCols { int nas, pc, mode, st; };
@@ -985,6 +1030,41 @@ static HWND NumEdit(HWND h, int v, int id, int x, int y, int w) {
     MoveWindow(e, x, y, w, S(26), TRUE);
     return e;
 }
+static void ChipSync(int k) {
+    if (k < 0 || k >= (int)s_chips.size()) return;
+    ChipSet& c = s_chips[k];
+    int v = _wtoi(Trim(GetText(c.edit)).c_str());
+    int hit = -1; for (int j = 0; j < (int)c.vals.size(); j++) if (c.vals[j] == v) hit = j;
+    if (hit < 0) c.custom = true;
+    for (int j = 0; j < (int)c.btns.size(); j++) {
+        bool on = c.custom ? j == (int)c.vals.size() : j == hit;
+        SetPropW(c.btns[j], L"chipon", (HANDLE)(INT_PTR)(on ? 1 : 0));
+        InvalidateRect(c.btns[j], nullptr, TRUE);
+    }
+    ShowWindow(c.edit, c.custom ? SW_SHOW : SW_HIDE);
+    ShowWindow(c.unit, c.custom ? SW_SHOW : SW_HIDE);
+}
+// 칩 한 줄: [값1][값2]…[직접…] 다음에 숫자 칸·단위 (직접일 때만 보임)
+static void ChipRow(HWND h, HWND edit, HWND unit, int y, std::initializer_list<std::pair<int, const wchar_t*>> opts) {
+    ChipSet c; c.edit = edit; c.unit = unit;
+    int k = (int)s_chips.size(), x = s_cx, j = 0;
+    HDC dc = GetDC(h); HGDIOBJ of = SelectObject(dc, g_font);
+    auto add = [&](const wchar_t* t) {
+        SIZE sz; GetTextExtentPoint32W(dc, t, (int)wcslen(t), &sz);
+        int w = std::max(S(48), (int)sz.cx + S(24));
+        HWND b = SCtl(h, L"BUTTON", t, BS_OWNERDRAW | WS_TABSTOP, 1300 + k * 10 + j);
+        SetPropW(b, L"chip", (HANDLE)1);
+        MoveWindow(b, x, y, w, S(28), TRUE);
+        c.btns.push_back(b); x += w + S(6); j++;
+    };
+    for (auto& [v, t] : opts) { c.vals.push_back(v); add(t); }
+    add(L"직접…");
+    SelectObject(dc, of); ReleaseDC(h, dc);
+    MoveWindow(edit, x + S(4), y + S(1), S(80), S(26), TRUE);
+    MoveWindow(unit, x + S(92), y + S(5), std::max(S(60), s_cx + s_cw - x - S(92)), S(20), TRUE);
+    s_chips.push_back(c);
+    ChipSync(k);
+}
 static HWND Unit(HWND h, const wchar_t* t, int x, int y) {
     HWND u = SCtl(h, L"STATIC", t, SS_LEFT | SS_NOPREFIX, 0);
     MoveWindow(u, x, y + S(4), S(320), S(20), TRUE);
@@ -1028,6 +1108,32 @@ static void ShowPage(int k) {
     HWND w = GetParent(s_panel[0]);
     for (int i = 0; i < kPages; i++) InvalidateRect(GetDlgItem(w, 900 + i), nullptr, TRUE);
     if (k == 1) ShowConnOptions();
+    if (k == 6) for (HWND c : s_sum) if (c) InvalidateRect(c, nullptr, TRUE);
+}
+// 요약 카드 두 줄 (저장된 값 g_cfg 로)
+static std::wstring HostOf(const std::wstring& u) { std::wstring s = u; size_t p = s.find(L"://"); if (p != std::wstring::npos) s = s.substr(p + 3); return s; }
+static std::wstring SummaryOf(int i) {
+    const AppCfg& c = g_cfg;
+    auto secs = [](int v) { return v >= 60 && v % 60 == 0 ? Fmt(L"%d분", v / 60) : Fmt(L"%d초", v); };
+    auto rate = [](int k) { return k <= 0 ? std::wstring(L"없음") : k % 1024 == 0 ? Fmt(L"%d MB/s", k / 1024) : Fmt(L"%d KB/s", k); };
+    switch (i) {
+    case 0: return (c.server.empty() ? L"아직 연결 안 함" : HostOf(c.server)) + L"\n" + (c.serverAlt.empty() ? L"집 안에서만" : L"밖에서는 " + HostOf(c.serverAlt))
+                   + (c.pairUser.empty() ? L"" : L" · DSM '" + W(c.pairUser) + L"'");
+    case 1: {
+        std::wstring n; for (size_t k = 0; k < c.conns.size(); k++) { if (k) n += L" · "; n += W(c.conns[k].name); }
+        return Fmt(L"%d개", (int)c.conns.size()) + L"\n" + (n.empty() ? L"[동기화 작업]에서 만듭니다" : n);
+    }
+    case 2: {
+        int ex = 0; { std::wstring e = c.excludes; for (auto& ch : e) if (ch == L';' || ch == L',' || ch == L'\n') ch = L' '; bool in = false; for (wchar_t ch : e) { if (ch != L' ' && !in) ex++; in = ch != L' '; } }
+        return (ex ? Fmt(L"뺄 이름 %d개", ex) : std::wstring(L"뺄 이름 없음")) + (c.maxSizeMB ? Fmt(L" · %d MB 넘는 파일 뺌", c.maxSizeMB) : L" · 크기 제한 없음")
+               + L"\n" + (c.autoFreeDays ? Fmt(L"%d일 안 연 파일은 공간 확보", c.autoFreeDays) : L"자동 공간 확보 끔") + Fmt(L" · 한 번에 %d개 넘게 지우면 멈춤", c.limit);
+    }
+    case 3: return Fmt(L"조용해지면 ", 0) + (c.quietSec ? secs(c.quietSec) : L"바로") + L" · 최대 " + secs(c.maxDeferSec) + Fmt(L" · %d분마다 확인", c.rescanMin)
+                   + L"\n속도 제한 올리기 " + rate(c.upKBps) + L" · 받기 " + rate(c.downKBps) + (c.startup ? L" · 켤 때 시작" : L"");
+    case 4: return std::wstring(L"이 PC ") + MYDRIVE_VERSION_W + L"\n" + (c.autoUpdate ? L"새 판이 나오면 자동 설치" : L"새 판은 알림만");
+    case 5: return L"탐색기 상태 아이콘 6가지의 뜻\n구름 · 체크 · 화살표 · 빨간 X";
+    }
+    return L"";
 }
 static std::wstring PairText(const std::string& user) {
     return user.empty() ? L"아직 DSM 계정으로 연결하지 않았습니다" : L"✔ DSM 계정 '" + W(user) + L"'(으)로 연결됨 · 이 PC 전용 열쇠";
@@ -1043,6 +1149,7 @@ static void Settings_UpdateUi() {
 }
 static void CreateSettingsControls(HWND h) {
     s_descs.clear(); s_labels.clear(); s_heads.clear(); s_lines.clear(); for (auto& p : s_page) p.clear();
+    s_chips.clear(); s_ready = false; s_orig = g_cfg;
     s_sel = -1; s_testOk = -1; s_pairUser.clear();
     if (s_fontHead) DeleteObject(s_fontHead);
     s_fontHead = CreateFontW(-MulDiv(11, g_dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"맑은 고딕");
@@ -1056,9 +1163,9 @@ static void CreateSettingsControls(HWND h) {
     DWORD es = WS_TABSTOP | ES_AUTOHSCROLL;
     s_tabSel = 0;
     // 왼쪽 메뉴
-    const wchar_t* names[kPages] = {L"서버 연결", L"동기화 작업", L"규칙과 저장 공간", L"속도와 시작", L"업데이트", L"탐색기 아이콘"};
-    const wchar_t icons[kPages] = {0xE774, 0xE8B7, 0xE71C, 0xEC4A, 0xE895, 0xE753};
-    const int order[kPages] = {1, 0, 2, 3, 5, 4};   // 왼쪽 메뉴 보이는 순서: 동기화 작업이 맨 위, 업데이트가 맨 아래
+    const wchar_t* names[kPages] = {L"서버 연결", L"동기화 작업", L"규칙과 저장 공간", L"속도와 시작", L"업데이트", L"탐색기 아이콘", L"한눈에 보기"};
+    const wchar_t icons[kPages] = {0xE774, 0xE8B7, 0xE71C, 0xEC4A, 0xE895, 0xE753, 0xE80F};
+    const int order[kPages] = {6, 1, 0, 2, 3, 5, 4};   // 왼쪽 메뉴 보이는 순서: 한눈에 보기 → 동기화 작업 … 업데이트가 맨 아래
     for (int d = 0; d < kPages; d++) {
         int i = order[d];
         HWND b = Ctl(h, L"BUTTON", names[i], BS_OWNERDRAW | WS_TABSTOP, 900 + i);
@@ -1232,28 +1339,28 @@ static void CreateSettingsControls(HWND h) {
     s_curPage = 3; s_mark = 0;
     y = Head(h, S(22), L"맞추는 때", true);
     s_quiet = NumEdit(h, g_cfg.quietSec, IDS_QUIET, s_cx, y, nw);
-    Unit(h, L"초 동안 조용해지면 맞춤", ux, y);
+    ChipRow(h, s_quiet, Unit(h, L"초", ux, y), y, {{0, L"바로"}, {2, L"2초"}, {5, L"5초"}, {10, L"10초"}});
     y = Field(h, y, L"수정이 몰릴 때", L"파일이 계속 바뀌는 동안은 기다렸다가, 이만큼 조용해지면 한 번에 맞춥니다.",
               L"압축 풀기·빌드·대량 복사처럼 짧은 시간에 수백 개가 바뀔 때\n하나하나 따라가지 않고 끝난 뒤 한 번에 맞춥니다.\n"
-              L"방금 저장된 파일도 이 시간이 지나야 올립니다 (아직 쓰는 중일 수 있어서). 기본값 2초.", {s_quiet}, eh);
+              L"방금 저장된 파일도 이 시간이 지나야 올립니다 (아직 쓰는 중일 수 있어서). 기본값 2초.", {s_quiet}, S(28));
     s_defer = NumEdit(h, g_cfg.maxDeferSec, IDS_DEFER, s_cx, y, nw);
-    Unit(h, L"초가 지나면 그래도 맞춤", ux, y);
+    ChipRow(h, s_defer, Unit(h, L"초", ux, y), y, {{30, L"30초"}, {60, L"1분"}, {180, L"3분"}, {300, L"5분"}});
     y = Field(h, y, L"최대로 미루는 시간", L"변경이 끝없이 이어져도 이 시간마다 한 번은 맞춥니다.",
-              L"예: 로그 파일이 계속 커지는 폴더. 기본값 30초.", {s_defer}, eh);
+              L"예: 로그 파일이 계속 커지는 폴더. 기본값 30초.", {s_defer}, S(28));
     s_rescan = NumEdit(h, g_cfg.rescanMin, IDS_RESCAN, s_cx, y, nw);
-    Unit(h, L"분마다 전체를 다시 확인", ux, y);
+    ChipRow(h, s_rescan, Unit(h, L"분", ux, y), y, {{1, L"1분"}, {5, L"5분"}, {15, L"15분"}, {60, L"1시간"}});
     y = Field(h, y, L"다시 확인 간격", L"알림을 놓쳤을 때를 대비해 이 간격으로 PC 폴더 전체를 다시 훑습니다.",
               L"평소에는 PC 변경은 Windows 알림으로, NAS 변경은 서버 알림으로 바로 압니다.\n"
-              L"이 확인은 혹시 놓친 것을 잡는 안전장치입니다. 폴더가 매우 크면 늘리세요. 기본값 5분.", {s_rescan}, eh);
+              L"이 확인은 혹시 놓친 것을 잡는 안전장치입니다. 폴더가 매우 크면 늘리세요. 기본값 5분.", {s_rescan}, S(28));
     y = Head(h, y, L"속도");
     s_up = NumEdit(h, g_cfg.upKBps, IDS_UP, s_cx, y, nw);
-    Unit(h, L"KB/s  (0 = 제한 없음)", ux, y);
+    ChipRow(h, s_up, Unit(h, L"KB/s", ux, y), y, {{0, L"제한 없음"}, {1024, L"1 MB/s"}, {5120, L"5 MB/s"}, {10240, L"10 MB/s"}});
     y = Field(h, y, L"올리기 속도 제한", L"NAS로 올리는 속도의 상한입니다. 모든 연결이 함께 나눠 씁니다.",
-              L"집 밖에서 느린 회선을 쓸 때 다른 인터넷 사용이 느려지지 않게 할 때 씁니다.\n1 MB/s = 1024 KB/s.", {s_up}, eh);
+              L"집 밖에서 느린 회선을 쓸 때 다른 인터넷 사용이 느려지지 않게 할 때 씁니다.\n1 MB/s = 1024 KB/s.", {s_up}, S(28));
     s_down = NumEdit(h, g_cfg.downKBps, IDS_DOWN, s_cx, y, nw);
-    Unit(h, L"KB/s  (0 = 제한 없음)", ux, y);
+    ChipRow(h, s_down, Unit(h, L"KB/s", ux, y), y, {{0, L"제한 없음"}, {1024, L"1 MB/s"}, {5120, L"5 MB/s"}, {10240, L"10 MB/s"}});
     y = Field(h, y, L"받기 속도 제한", L"NAS에서 받는 속도의 상한입니다.",
-              L"모든 연결이 함께 나눠 씁니다. 1 MB/s = 1024 KB/s.", {s_down}, eh);
+              L"모든 연결이 함께 나눠 씁니다. 1 MB/s = 1024 KB/s.", {s_down}, S(28));
     y = Head(h, y, L"시작");
     s_startup = SCtl(h, L"BUTTON", L"Windows를 시작할 때 Mydrive 실행", BS_AUTOCHECKBOX | WS_TABSTOP, IDS_STARTUP);
     MakeChk(s_startup); ChkSet(s_startup, g_cfg.startup);
@@ -1288,7 +1395,30 @@ static void CreateSettingsControls(HWND h) {
               L"끄면: 새 판이 있다고 알림만 띄웁니다. 이 메뉴나 트레이 메뉴에서 직접 설치하세요.", {s_autoUpd}, eh);
     s_panelH[4] = y + S(8);
 
-    // ── 아래 막대: 안내 + [저장] [취소] (늘 보임) ──
+    // ── 7. 한눈에 보기 (요약 카드: 누르면 그 묶음으로) ──
+    s_curPage = 6; s_mark = 0;
+    y = Head(h, S(22), L"지금 설정", true);
+    {
+        const int order2[6] = {1, 0, 2, 3, 5, 4};
+        const wchar_t* t2[kPages] = {L"서버 연결", L"동기화 작업", L"규칙과 저장 공간", L"속도와 시작", L"업데이트", L"탐색기 아이콘", L""};
+        const wchar_t ic2[kPages] = {0xE774, 0xE8B7, 0xE71C, 0xEC4A, 0xE895, 0xE753, 0};
+        int cw = (s_cw - S(10)) / 2, ch = S(78);
+        for (int d = 0; d < 6; d++) {
+            int i = order2[d];
+            s_sum[i] = SCtl(h, L"BUTTON", t2[i], BS_OWNERDRAW | WS_TABSTOP, 950 + i);
+            SetPropW(s_sum[i], L"sumcard", (HANDLE)(INT_PTR)(i + 1));
+            SetPropW(s_sum[i], L"icon", (HANDLE)(INT_PTR)ic2[i]);
+            MoveWindow(s_sum[i], s_cx + (d % 2) * (cw + S(10)), y + (d / 2) * (ch + S(10)), cw, ch, TRUE);
+        }
+        y += 3 * (ch + S(10));
+        HWND d = SCtl(h, L"STATIC", L"카드를 누르면 그 설정으로 갑니다. 바꾼 것은 바로 적용됩니다 (아래 [되돌리기]로 이 창을 연 때로).", SS_LEFT | SS_NOPREFIX, 0);
+        SendMessageW(d, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
+        MoveWindow(d, s_cx, y, s_cw, S(36), TRUE); s_descs.push_back(d);
+        y += S(40);
+    }
+    s_panelH[6] = y + S(8);
+
+    // ── 아래 막대: 적용 상태 + [되돌리기] [닫기] (늘 보임) ──
     s_curPage = -1;
     int maxH = 0; for (int i = 0; i < kPages; i++) maxH = std::max(maxH, s_panelH[i]);
     HMONITOR mon = MonitorFromWindow(IsWindowVisible(g_main) ? g_main : h, MONITOR_DEFAULTTOPRIMARY);
@@ -1307,13 +1437,14 @@ static void CreateSettingsControls(HWND h) {
         SetScrollInfo(s_panel[i], SB_VERT, &si, TRUE);
         ShowScrollBar(s_panel[i], SB_VERT, s_panelH[i] > panelH);
     }
-    HWND save = Ctl(h, L"BUTTON", L"저장", BS_DEFPUSHBUTTON | WS_TABSTOP, IDS_SAVE);
-    HWND cancel = Ctl(h, L"BUTTON", L"취소", BS_PUSHBUTTON | WS_TABSTOP, IDS_CANCEL);
+    HWND save = Ctl(h, L"BUTTON", L"되돌리기", BS_PUSHBUTTON | WS_TABSTOP, IDS_SAVE);
+    HWND cancel = Ctl(h, L"BUTTON", L"닫기", BS_DEFPUSHBUTTON | WS_TABSTOP, IDS_CANCEL);
     int by = panelH + (s_barH - S(32)) / 2;
     MoveWindow(save, WW - S(24) - S(204), by, S(100), S(32), TRUE);
     MoveWindow(cancel, WW - S(24) - S(96), by, S(96), S(32), TRUE);
-    AddTip(s_tip, save, L"바꾼 내용을 저장하고 동기화를 새 설정으로 다시 시작합니다.");
-    s_hint = Ctl(h, L"STATIC", L"바꾼 내용은 [저장]을 눌러야 적용됩니다.", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDS_HINT);
+    AddTip(s_tip, save, L"이 창을 연 때의 설정으로 모두 되돌립니다.");
+    AddTip(s_tip, cancel, L"창을 닫습니다. 바꾼 것은 이미 적용돼 있습니다.");
+    s_hint = Ctl(h, L"STATIC", L"● 바꾸면 바로 적용됩니다", SS_LEFT | SS_NOPREFIX | SS_ENDELLIPSIS, IDS_HINT);
     SendMessageW(s_hint, WM_SETFONT, (WPARAM)g_fontSmall, TRUE);
     MoveWindow(s_hint, s_sideW + s_cx, by + S(8), WW - s_sideW - s_cx - S(250), S(18), TRUE);
     RECT r{0, 0, WW, hh};
@@ -1323,10 +1454,12 @@ static void CreateSettingsControls(HWND h) {
     if (!s_conns.empty()) s_sel = 0;
     FillConnList();
     s_names.clear(); for (auto& c : s_conns) s_names.push_back(W(c.name));
-    ShowPage(g_cfg.token.empty() ? 0 : 1);   // 처음(서버 연결 전)이면 서버 연결, 아니면 맨 위 '동기화 작업'
+    ShowPage(g_cfg.token.empty() ? 0 : 6);   // 처음(서버 연결 전)이면 서버 연결, 아니면 '한눈에 보기'
+    s_ready = true;
 }
 
 static void StartTest(HWND h);
+static void OpenSettings();
 // ---------- DSM 계정으로 연결 (작은 창) ----------
 enum { IDQ_USER = 1200, IDQ_PASS, IDQ_OTP, IDQ_MSG, IDQ_OK, IDQ_CANCEL };
 #define WM_APP_PAIRDONE (WM_APP + 40)
@@ -1549,8 +1682,8 @@ static bool CheckTask(HWND h, const std::string& name, std::wstring& local, int 
 // [저장] 전에 모든 짝의 PC 폴더 확인 (고른 짝의 PC 폴더 칸을 손으로 고쳤을 수 있음)
 static bool CheckConns(HWND h) {
     auto fail = [&](int i, const std::wstring& m) {
-        s_sel = i; FillConnList(); ShowConnOptions(); ShowPage(1);
-        MessageBoxW(h, m.c_str(), L"Mydrive", MB_ICONINFORMATION); return false;
+        (void)h; s_sel = i; SendMessageW(s_list, LB_SETCURSEL, i, 0); ShowConnOptions();
+        SetHint(L"▲ " + m + L" — 아직 적용 안 됨", true); return false;
     };
     for (int i = 0; i < (int)s_conns.size(); i++) {
         auto& l = s_conns[i].local;
@@ -1566,21 +1699,17 @@ static bool CheckConns(HWND h) {
     }
     return true;
 }
-static void SaveSettings(HWND h) {
+static void SetHint(const std::wstring& t, bool bad);
+static bool s_hintBad = false;
+static void ApplySettings(HWND h) {
     std::wstring server = Trim(GetText(s_server));
     while (!server.empty() && server.back() == L'/') server.pop_back();
-    if (server.rfind(L"http://", 0) != 0 && server.rfind(L"https://", 0) != 0) {
-        ShowPage(0);
-        MessageBoxW(h, L"NAS 서버 주소는 http:// 또는 https:// 로 시작해야 합니다.", L"Mydrive", MB_ICONINFORMATION); return;
-    }
+    if (server.rfind(L"http://", 0) != 0 && server.rfind(L"https://", 0) != 0) { SetHint(L"▲ 집 안 주소는 http:// 또는 https:// 로 시작해야 합니다 — 아직 적용 안 됨", true); return; }
     std::wstring serverAlt = Trim(GetText(s_serverAlt));
     while (!serverAlt.empty() && serverAlt.back() == L'/') serverAlt.pop_back();
-    if (!serverAlt.empty() && serverAlt.rfind(L"http://", 0) != 0 && serverAlt.rfind(L"https://", 0) != 0) {
-        ShowPage(0);
-        MessageBoxW(h, L"밖에서 쓸 주소는 http:// 또는 https:// 로 시작해야 합니다 (안 쓰면 비워 두세요).", L"Mydrive", MB_ICONINFORMATION); return;
-    }
+    if (!serverAlt.empty() && serverAlt.rfind(L"http://", 0) != 0 && serverAlt.rfind(L"https://", 0) != 0) { SetHint(L"▲ 밖에서 쓸 주소는 http:// 또는 https:// 로 (안 쓰면 비움) — 아직 적용 안 됨", true); return; }
     std::string token = U(Trim(GetText(s_token)));
-    if (token.empty()) { ShowPage(0); MessageBoxW(h, L"[DSM 계정으로 연결]을 하거나 접속 토큰을 넣어 주세요.", L"Mydrive", MB_ICONINFORMATION); return; }
+    if (token.empty()) { SetHint(L"▲ [DSM 계정으로 연결]을 하거나 접속 토큰을 넣어 주세요 — 아직 적용 안 됨", true); return; }
     if (!CheckConns(h)) return;
     auto num = [](HWND e, int def) { std::wstring s = Trim(GetText(e)); return s.empty() ? def : _wtoi(s.c_str()); };
     if (server != g_cfg.server || serverAlt != g_cfg.serverAlt) g_activeServer.clear();   // 주소를 바꾸면 집 주소부터 다시
@@ -1600,10 +1729,29 @@ static void SaveSettings(HWND h) {
     g_cfg.autoUpdate = ChkGet(s_autoUpd);
     g_cfg.skipMask = 0; for (int i = 0; i < 5; i++) if (ChkGet(s_sk[i])) g_cfg.skipMask |= 1 << i;
     SaveCfg(); ApplyStartup();
-    StartEngines();
-    g_navCheckAt = GetTickCount64() + 20000;   // 탐색 연동을 켜거나 끈 연결의 왼쪽 목록 항목 (Windows가 만든 뒤에 확인)
-    DestroyWindow(h);
+    // 동기화에 닿는 것이 바뀐 때만 다시 시작 (자동 실행·자동 업데이트만 바꾸면 그대로)
+    auto sig = [](json j) { j.erase("startWithWindows"); j.erase("autoUpdate"); return j.dump(); };
+    static std::string s_lastSig;
+    std::string now = sig(CfgJson());
+    if (s_lastSig.empty()) s_lastSig = sig([] { AppCfg keep = g_cfg; g_cfg = s_orig; json j = CfgJson(); g_cfg = keep; return j; }());
+    if (now != s_lastSig) {
+        StartEngines();
+        g_navCheckAt = GetTickCount64() + 20000;   // 탐색 연동을 켜거나 끈 연결의 왼쪽 목록 항목 (Windows가 만든 뒤에 확인)
+        s_lastSig = now;
+    }
+    SYSTEMTIME st; GetLocalTime(&st);
+    SetHint(Fmt(L"● 적용됨 %02d:%02d:%02d", st.wHour, st.wMinute, st.wSecond), false);
+    for (HWND c : s_sum) if (c) InvalidateRect(c, nullptr, TRUE);
     RefreshMain();
+}
+static void SetHint(const std::wstring& t, bool bad) {
+    s_hintBad = bad;
+    if (s_hint) { SetWindowTextW(s_hint, t.c_str()); InvalidateRect(s_hint, nullptr, TRUE); }
+}
+static void ScheduleApply() {
+    if (!s_ready || !g_settings) return;
+    SetHint(L"… 적용하는 중", false);
+    SetTimer(g_settings, 8, 700, nullptr);   // 잠깐 모았다가 한 번에 (칸에 글자를 치는 동안은 기다림)
 }
 
 // ---------- 선택 동기화: NAS 폴더 고르기 창 ----------
@@ -2259,13 +2407,14 @@ static LRESULT CALLBACK SettingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         if (c == s_pickInfo) col = kSub;
         if (c == s_testRes) col = s_testOk == 0 ? RGB(0xFF, 0x6B, 0x74) : RGB(0x38, 0xD3, 0x9F);
         if (c == s_updRes) col = UpdateColor();
-        if (c == s_hint || c == s_empty) col = kMuted;
+        if (c == s_empty) col = kMuted;
+        if (c == s_hint) col = s_hintBad ? RGB(0xFF, 0xB0, 0x5C) : RGB(0x38, 0xD3, 0x9F);
         if (c == s_pairInfo) col = (s_pairUser.empty() && g_cfg.pairUser.empty()) ? kMuted : RGB(0x38, 0xD3, 0x9F);
         if (std::find(s_lines.begin(), s_lines.end(), c) != s_lines.end()) return (LRESULT)s_brLine;
         SetTextColor(dc, col);
         return (LRESULT)g_brDark;
     }
-    case WM_TIMER: if (wp == 7) { KillTimer(h, 7); InvalidateRect(s_list, nullptr, TRUE); ShowConnOptions(); } return 0;   // 웹드라이브 연결 바꾼 뒤 상태 칸
+    case WM_TIMER: if (wp == 8) { KillTimer(h, 8); ApplySettings(h); return 0; } if (wp == 7) { KillTimer(h, 7); InvalidateRect(s_list, nullptr, TRUE); ShowConnOptions(); } return 0;   // 웹드라이브 연결 바꾼 뒤 상태 칸
     case WM_APP_TESTED: OnTested((std::pair<int, std::string>*)lp); return 0;
     case WM_NOTIFY: {
         auto* nm = (NMHDR*)lp;
@@ -2273,6 +2422,26 @@ static LRESULT CALLBACK SettingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_COMMAND:
+        // 칩: 값을 숫자 칸에 넣고 적용 ('직접…'은 숫자 칸을 보여 주고 거기로)
+        if (LOWORD(wp) >= 1300 && LOWORD(wp) < 1400 && HIWORD(wp) == BN_CLICKED) {
+            int k = (LOWORD(wp) - 1300) / 10, j = (LOWORD(wp) - 1300) % 10;
+            if (k < (int)s_chips.size()) {
+                ChipSet& c = s_chips[k];
+                if (j < (int)c.vals.size()) { c.custom = false; SetWindowTextW(c.edit, std::to_wstring(c.vals[j]).c_str()); }
+                else { c.custom = true; }
+                ChipSync(k);
+                if (c.custom) { SetFocus(c.edit); SendMessageW(c.edit, EM_SETSEL, 0, -1); }
+                ScheduleApply();
+            }
+            return 0;
+        }
+        if (LOWORD(wp) >= 950 && LOWORD(wp) < 950 + kPages) { ShowPage(LOWORD(wp) - 950); if (LOWORD(wp) == 954) Settings_UpdateUi(); return 0; }
+        // 칸에 쓴 것: 손을 멈추면(0.7초) 적용
+        if (HIWORD(wp) == EN_CHANGE && s_ready) {
+            HWND e = (HWND)lp;
+            for (HWND x : {s_server, s_serverAlt, s_token, s_limit, s_excl, s_maxsize, s_autoFree, s_quiet, s_defer, s_rescan, s_up, s_down})
+                if (e == x) { SetTimer(h, 8, 1200, nullptr); SetHint(L"… 쓰는 중 (손을 멈추면 적용)", false); break; }
+        }
         switch (LOWORD(wp)) {
         case IDS_TEST: StartTest(h); break;
         case IDS_LIST:
@@ -2304,7 +2473,7 @@ static LRESULT CALLBACK SettingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
                 } else {
                     c.off = false;
                     if (saved) StartWebDrive(c);
-                    else MessageBoxW(h, L"새로 만든 작업은 [저장]을 누르면 붙습니다.", L"Mydrive", MB_ICONINFORMATION);
+                    else ScheduleApply();   // 새로 만든 작업: 적용하면 붙음
                 }
                 for (auto& gc : g_cfg.conns) if (gc.name == c.name) gc.off = c.off;   // 바로 적용: 다른 칸은 [저장] 때까지 그대로
                 if (saved) SaveCfg();
@@ -2322,17 +2491,17 @@ static LRESULT CALLBACK SettingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         case IDS_PICK: case IDS_PICK2: if (s_sel >= 0) OpenTask(h, s_sel); break;
-        case IDS_STARTUP: ChkSet(s_startup, !ChkGet(s_startup)); break;
-        case IDS_AUTOUPD: ChkSet(s_autoUpd, !ChkGet(s_autoUpd)); break;
-        case IDS_SKTMP: case IDS_SKLOCK: case IDS_SKINI: case IDS_SKTHUMB: case IDS_SKDOT: { HWND b = s_sk[LOWORD(wp) - IDS_SKTMP]; ChkSet(b, !ChkGet(b)); break; }
+        case IDS_STARTUP: ChkSet(s_startup, !ChkGet(s_startup)); ScheduleApply(); break;
+        case IDS_AUTOUPD: ChkSet(s_autoUpd, !ChkGet(s_autoUpd)); ScheduleApply(); break;
+        case IDS_SKTMP: case IDS_SKLOCK: case IDS_SKINI: case IDS_SKTHUMB: case IDS_SKDOT: { HWND b = s_sk[LOWORD(wp) - IDS_SKTMP]; ChkSet(b, !ChkGet(b)); ScheduleApply(); break; }
         case IDS_UPDCHECK: UpdateCheck(true); break;
         case IDS_UPDINST: UpdateInstallNow(); break;
-        case 900: case 901: case 902: case 903: case 904: case 905: ShowPage(LOWORD(wp) - 900); if (LOWORD(wp) == 904) Settings_UpdateUi(); break;
+        case 900: case 901: case 902: case 903: case 904: case 905: case 906: ShowPage(LOWORD(wp) - 900); if (LOWORD(wp) == 904) Settings_UpdateUi(); break;
         case IDS_PAIR: OpenPair(h); break;
         case IDS_ONDEMAND: case IDS_MODEALL:
             if (!s_filling && s_sel >= 0 && s_sel < (int)s_conns.size()) {
                 s_conns[s_sel].onDemand = LOWORD(wp) == IDS_ONDEMAND;
-                ShowConnOptions(); FillConnList();
+                ShowConnOptions(); FillConnList();   // FillConnList 가 적용을 부름
             }
             break;
         case IDS_MOVEUP: case IDS_MOVEDN: {
@@ -2343,12 +2512,23 @@ static LRESULT CALLBACK SettingsProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             }
             break;
         }
-        case IDS_SAVE: case IDOK: SaveSettings(h); break;
-        case IDS_CANCEL: case IDCANCEL: DestroyWindow(h); break;
+        case IDS_SAVE: {   // 되돌리기: 창을 연 때의 설정으로
+            if (MessageBoxW(h, L"이 창을 연 뒤에 바꾼 설정을 모두 되돌릴까요?", L"Mydrive · 되돌리기", MB_OKCANCEL | MB_ICONQUESTION) != IDOK) break;
+            KillTimer(h, 8);
+            AppCfg back = s_orig;
+            g_cfg = back; SaveCfg(); ApplyStartup(); StartEngines(); RefreshMain();
+            RECT wr; GetWindowRect(h, &wr);
+            DestroyWindow(h); OpenSettings();
+            if (g_settings) SetWindowPos(g_settings, nullptr, wr.left, wr.top, 0, 0, SWP_NOSIZE | SWP_NOZORDER);
+            s_orig = back;
+            SetHint(L"● 창을 연 때로 되돌렸습니다", false);
+            break;
+        }
+        case IDOK: case IDS_CANCEL: case IDCANCEL: if (KillTimer(h, 8)) ApplySettings(h); DestroyWindow(h); break;
         }
         return 0;
-    case WM_CLOSE: DestroyWindow(h); return 0;
-    case WM_DESTROY: if (p_win) DestroyWindow(p_win); if (q_win) DestroyWindow(q_win); g_settings = nullptr; s_updRes = s_updCheck = s_updInst = s_autoUpd = nullptr; return 0;
+    case WM_CLOSE: if (KillTimer(h, 8)) ApplySettings(h); DestroyWindow(h); return 0;
+    case WM_DESTROY: s_ready = false; for (auto& c : s_sum) c = nullptr; s_hint = nullptr; if (p_win) DestroyWindow(p_win); if (q_win) DestroyWindow(q_win); g_settings = nullptr; s_updRes = s_updCheck = s_updInst = s_autoUpd = nullptr; return 0;
     }
     return DefWindowProcW(h, msg, wp, lp);
 }
