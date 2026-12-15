@@ -1921,17 +1921,109 @@ static HWND p_every, p_everyL;   // 언제 맞출지 (동기화만 — 웹드라
 static HWND p_hours, p_hoursL, p_dHour, p_dHourL, p_dMin, p_dMinL;   // 지정 시간마다: 몇 시간 / 매일: 몇 시 몇 분
 static HWND p_idlePc, p_idleMin, p_idleMinL, p_idleDisk, p_whenDesc;   // 조건: PC·드라이브 유휴
 static HWND p_cmax, p_cmaxMin, p_cmaxL;   // 그래도 최대 ~분 안에는 한 번
+// ---------- 끌개(슬라이더): 시간 값을 끌어서 고름 ----------
+//   정해 둔 눈금(stops)에만 멈춤. 값은 짝지은 숨은 칸(edit)에 넣어 두어 [확인] 때 그대로 읽힘.
+//   kind 0 = 분 ("2분" "1시간 30분"), 1 = 시간 간격 ("6시간마다" "2일마다"), 2 = 하루 시각 ("03:00")
+struct SliderData { HWND edit = nullptr, combo2 = nullptr; std::vector<int> stops; int idx = 0, kind = 0; bool drag = false; std::wstring suffix; };
+static std::wstring SliderText(const SliderData& d, int v) {
+    if (d.kind == 2) return Fmt(L"%02d:%02d", v / 60, v % 60);
+    if (d.kind == 1) return (v % 24 == 0 && v >= 24 ? Fmt(L"%d일", v / 24) : Fmt(L"%d시간", v)) + d.suffix;
+    std::wstring t = v >= 60 ? (v % 60 ? Fmt(L"%d시간 %d분", v / 60, v % 60) : Fmt(L"%d시간", v / 60)) : Fmt(L"%d분", v);
+    return t + d.suffix;
+}
+static void SliderSet(HWND h, int idx, bool notify) {
+    auto* d = (SliderData*)GetWindowLongPtrW(h, GWLP_USERDATA); if (!d || d->stops.empty()) return;
+    idx = std::clamp(idx, 0, (int)d->stops.size() - 1);
+    if (idx == d->idx && !notify) { InvalidateRect(h, nullptr, FALSE); return; }
+    d->idx = idx; int v = d->stops[idx];
+    if (d->kind == 2) {   // 매일 시각: 시·분 칸(숨김)에
+        SendMessageW(d->edit, CB_SETCURSEL, v / 60, 0);
+        if (d->combo2) SendMessageW(d->combo2, CB_SETCURSEL, (v % 60) / 5, 0);
+    } else if (d->edit) SetWindowTextW(d->edit, std::to_wstring(v).c_str());
+    InvalidateRect(h, nullptr, FALSE);
+}
+static int SliderTrackW(const RECT& r) { return r.right - r.left - S(130); }   // 오른쪽 S(122) 는 값 글자
+static void SliderFromX(HWND h, int x) {
+    auto* d = (SliderData*)GetWindowLongPtrW(h, GWLP_USERDATA); if (!d || d->stops.size() < 2) return;
+    RECT r; GetClientRect(h, &r); int tw = SliderTrackW(r);
+    int n = (int)d->stops.size() - 1;
+    SliderSet(h, (int)std::lround((double)(x - S(8)) * n / std::max(1, tw - S(16))), true);
+}
+static LRESULT CALLBACK SliderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
+    auto* d = (SliderData*)GetWindowLongPtrW(h, GWLP_USERDATA);
+    switch (msg) {
+    case WM_NCDESTROY: delete d; SetWindowLongPtrW(h, GWLP_USERDATA, 0); break;
+    case WM_ERASEBKGND: return 1;
+    case WM_ENABLE: InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_GETDLGCODE: return DLGC_WANTARROWS;
+    case WM_SETFOCUS: case WM_KILLFOCUS: InvalidateRect(h, nullptr, FALSE); return 0;
+    case WM_LBUTTONDOWN: if (!d) break; SetFocus(h); SetCapture(h); d->drag = true; SliderFromX(h, GET_X_LPARAM(lp)); return 0;
+    case WM_MOUSEMOVE: if (d && d->drag) SliderFromX(h, GET_X_LPARAM(lp)); return 0;
+    case WM_LBUTTONUP: if (d && d->drag) { d->drag = false; ReleaseCapture(); } return 0;
+    case WM_MOUSEWHEEL: if (d) SliderSet(h, d->idx + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1), true); return 0;
+    case WM_KEYDOWN:
+        if (!d) break;
+        if (wp == VK_LEFT || wp == VK_DOWN) { SliderSet(h, d->idx - 1, true); return 0; }
+        if (wp == VK_RIGHT || wp == VK_UP) { SliderSet(h, d->idx + 1, true); return 0; }
+        if (wp == VK_HOME) { SliderSet(h, 0, true); return 0; }
+        if (wp == VK_END) { SliderSet(h, (int)d->stops.size() - 1, true); return 0; }
+        break;
+    case WM_PAINT: {
+        PAINTSTRUCT ps; HDC pdc = BeginPaint(h, &ps);
+        RECT r; GetClientRect(h, &r);
+        HDC dc = CreateCompatibleDC(pdc); HBITMAP bm = CreateCompatibleBitmap(pdc, r.right, r.bottom); HGDIOBJ ob = SelectObject(dc, bm);
+        FillRect(dc, &r, g_brDark);
+        if (d && !d->stops.empty()) {
+            bool en = IsWindowEnabled(h) != 0;
+            int tw = SliderTrackW(r), n = std::max(1, (int)d->stops.size() - 1), cy = r.bottom / 2;
+            int x0 = S(8), x1 = tw - S(8), tx = x0 + (x1 - x0) * d->idx / n;
+            RECT tr{x0, cy - S(2), x1, cy + S(2)}; FillRound(dc, tr, RGB(0x3A, 0x40, 0x4C), S(4));
+            RECT fr{x0, cy - S(2), tx, cy + S(2)}; if (tx > x0) FillRound(dc, fr, en ? kAccent : RGB(0x4A, 0x50, 0x5C), S(4));
+            // 눈금: 너무 많으면 몇 칸마다
+            int step = n > 24 ? n / 8 : 1;
+            for (int i = 0; i <= n; i += step) { int x = x0 + (x1 - x0) * i / n; RECT t{x - 1, cy + S(6), x + 1, cy + S(9)}; FillRound(dc, t, RGB(0x4A, 0x50, 0x5C), 2); }
+            int tr2 = S(8); RECT th{tx - tr2, cy - tr2, tx + tr2, cy + tr2};
+            FillRound(dc, th, en ? RGB(255, 255, 255) : RGB(0x7A, 0x80, 0x8C), tr2 * 2);
+            if (GetFocus() == h) { RECT o{th.left - 3, th.top - 3, th.right + 3, th.bottom + 3}; HBRUSH fb = CreateSolidBrush(RGB(0x6E, 0x9B, 0xF5)); FrameRect(dc, &o, fb); DeleteObject(fb); }
+            SetBkMode(dc, TRANSPARENT);
+            HGDIOBJ of = SelectObject(dc, g_fontBold); SetTextColor(dc, en ? kText : kMuted);
+            RECT vr{tw + S(6), r.top, r.right, r.bottom};
+            DrawTextW(dc, SliderText(*d, d->stops[d->idx]).c_str(), -1, &vr, DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS);
+            SelectObject(dc, of);
+        }
+        BitBlt(pdc, 0, 0, r.right, r.bottom, dc, 0, 0, SRCCOPY);
+        SelectObject(dc, ob); DeleteObject(bm); DeleteDC(dc);
+        EndPaint(h, &ps);
+        return 0;
+    }
+    }
+    return DefWindowProcW(h, msg, wp, lp);
+}
+// 끌개 만들기: value 에 가장 가까운 눈금에서 시작
+static HWND MakeSlider(HWND parent, int id, HWND edit, std::vector<int> stops, int value, int kind, const wchar_t* suffix, HWND combo2 = nullptr) {
+    HWND h = CreateWindowExW(0, L"MydriveSlider", L"", WS_CHILD | WS_VISIBLE | WS_TABSTOP, 0, 0, 10, 10, parent, (HMENU)(INT_PTR)id, g_inst, nullptr);
+    auto* d = new SliderData; d->edit = edit; d->combo2 = combo2; d->stops = std::move(stops); d->kind = kind; d->suffix = suffix ? suffix : L"";
+    int best = 0; for (int i = 0; i < (int)d->stops.size(); i++) if (std::abs(d->stops[i] - value) < std::abs(d->stops[best] - value)) best = i;
+    d->idx = best;
+    SetWindowLongPtrW(h, GWLP_USERDATA, (LONG_PTR)d);
+    return h;
+}
+static HWND p_whenChip[4], p_hourSl, p_daySl, p_idleSl, p_cmaxSl, p_slotL;
 // 언제 맞출지 칸들: 고른 것에 맞춰 시간 칸을 보이고 숨김
 static void PickWhenUi(bool show) {
     int k = (int)SendMessageW(p_every, CB_GETCURSEL, 0, 0);
-    for (HWND c : {p_every, p_everyL, p_idlePc, p_idleMin, p_idleMinL, p_idleDisk, p_whenDesc, p_cmax, p_cmaxMin, p_cmaxL}) ShowWindow(c, show ? SW_SHOW : SW_HIDE);
-    for (HWND c : {p_hours, p_hoursL}) ShowWindow(c, show && k == 1 ? SW_SHOW : SW_HIDE);
-    for (HWND c : {p_dHour, p_dHourL, p_dMin, p_dMinL}) ShowWindow(c, show && k == 2 ? SW_SHOW : SW_HIDE);
-    EnableWindow(p_idleMin, ChkGet(p_idlePc));
+    // 숫자 칸·고르기 칸은 숨기고 (값만 담음) 칩과 끌개로 보여 줌
+    for (HWND c : {p_every, p_hours, p_hoursL, p_dHour, p_dHourL, p_dMin, p_dMinL, p_idleMin, p_idleMinL, p_cmaxMin, p_cmaxL}) if (c) ShowWindow(c, SW_HIDE);
+    for (HWND c : {p_everyL, p_idlePc, p_idleDisk, p_whenDesc, p_cmax, p_idleSl, p_cmaxSl}) if (c) ShowWindow(c, show ? SW_SHOW : SW_HIDE);
+    for (int i = 0; i < 4; i++) if (p_whenChip[i]) { ShowWindow(p_whenChip[i], show ? SW_SHOW : SW_HIDE); SetPropW(p_whenChip[i], L"chipon", (HANDLE)(INT_PTR)(i == k)); InvalidateRect(p_whenChip[i], nullptr, TRUE); }
+    if (p_hourSl) ShowWindow(p_hourSl, show && k == 1 ? SW_SHOW : SW_HIDE);
+    if (p_daySl) ShowWindow(p_daySl, show && k == 2 ? SW_SHOW : SW_HIDE);
+    if (p_slotL) { SetWindowTextW(p_slotL, k == 1 ? L"간격" : L"시각"); ShowWindow(p_slotL, show && (k == 1 || k == 2) ? SW_SHOW : SW_HIDE); }
+    EnableWindow(p_idleMin, ChkGet(p_idlePc)); if (p_idleSl) EnableWindow(p_idleSl, ChkGet(p_idlePc) && k != 3);
     bool manual = k == 3;   // 원할 때만: 조건은 쓰지 않음
     EnableWindow(p_idlePc, !manual); EnableWindow(p_idleDisk, !manual);
     bool anyCond = !manual && (ChkGet(p_idlePc) || ChkGet(p_idleDisk));   // 조건이 하나라도 켜져야 뜻이 있음
-    EnableWindow(p_cmax, anyCond); EnableWindow(p_cmaxMin, anyCond && ChkGet(p_cmax));
+    EnableWindow(p_cmax, anyCond); EnableWindow(p_cmaxMin, anyCond && ChkGet(p_cmax)); if (p_cmaxSl) EnableWindow(p_cmaxSl, anyCond && ChkGet(p_cmax));
     InvalidateRect(p_idlePc, nullptr, TRUE); InvalidateRect(p_idleDisk, nullptr, TRUE); InvalidateRect(p_cmax, nullptr, TRUE);
 }
 static void PickTab(HWND h, int k);
@@ -2187,6 +2279,42 @@ static LRESULT CALLBACK PickProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             AddTip(p_tip, p_cmax, L"켜면, PC를 계속 쓰거나 드라이브가 계속 바빠도 조건 때문에 이 시간(5~1440분)을 넘게 미루지 않고 한 번 맞춥니다. 위 조건을 하나 이상 켰을 때만 쓸 수 있습니다.");
             AddTip(p_tip, p_cmaxMin, L"조건이 안 맞아 기다리기 시작한 때부터 셉니다 (5~1440분)");
             AddTip(p_tip, p_idleDisk, L"켜면, 이 PC 폴더가 있는 드라이브가 바쁠 때(쉬는 시간이 85% 아래) 기다렸다가 한가해지면 맞춥니다. 게임·영상 작업·다른 복사 중에 방해하지 않게.");
+            // 보이는 모습: [실시간][몇 시간마다][매일 정한 시각][원할 때만] 칩 + 시간은 끌개
+            {
+                const wchar_t* cn[4] = {L"실시간", L"몇 시간마다", L"매일 정한 시각", L"원할 때만"};
+                HDC dc = GetDC(h); HGDIOBJ of = SelectObject(dc, g_font);
+                int cx = x + S(114);
+                for (int i = 0; i < 4; i++) {
+                    SIZE sz; GetTextExtentPoint32W(dc, cn[i], (int)wcslen(cn[i]), &sz);
+                    int w = sz.cx + S(26);
+                    p_whenChip[i] = Ctl(h, L"BUTTON", cn[i], BS_OWNERDRAW | WS_TABSTOP, 1400 + i);
+                    SetPropW(p_whenChip[i], L"chip", (HANDLE)1);
+                    MoveWindow(p_whenChip[i], cx, wy, w, S(30), TRUE); cx += w + S(6);
+                    AddTip(p_tip, p_whenChip[i], i == 0 ? L"PC나 NAS에서 바뀌면 몇 초 안에 맞춥니다." : i == 1 ? L"바뀐 것을 알아 두었다가 정한 간격마다 한 번에 맞춥니다." :
+                                                  i == 2 ? L"하루에 한 번, 정한 시각에 맞춥니다 (그때 PC가 꺼져 있었으면 켠 뒤 바로)." : L"[지금 동기화]를 누를 때만 맞춥니다.");
+                }
+                SelectObject(dc, of); ReleaseDC(h, dc);
+                p_slotL = Ctl(h, L"STATIC", L"간격", SS_LEFT | SS_NOPREFIX, 0);
+                SendMessageW(p_slotL, WM_SETFONT, (WPARAM)g_fontBold, TRUE); MoveWindow(p_slotL, x + S(14), wy + S(44), S(96), S(22), TRUE);
+                p_hourSl = MakeSlider(h, 1410, p_hours, {1, 2, 3, 4, 6, 8, 12, 24, 48, 72, 168}, t_conn.every > 0 ? t_conn.every : 6, 1, L"마다");
+                MoveWindow(p_hourSl, x + S(114), wy + S(38), CW - S(114), S(34), TRUE);
+                std::vector<int> ds; for (int m = 0; m < 24 * 60; m += 15) ds.push_back(m);
+                p_daySl = MakeSlider(h, 1411, p_dHour, ds, t_conn.dailyAt >= 0 ? t_conn.dailyAt : 3 * 60, 2, L"", p_dMin);
+                MoveWindow(p_daySl, x + S(114), wy + S(38), CW - S(114), S(34), TRUE);
+                // 조건 줄을 한 줄 아래로, 숫자 칸 자리에 끌개
+                MoveWindow(p_idlePc, x, wy + S(82), S(176), S(26), TRUE);
+                p_idleSl = MakeSlider(h, 1412, p_idleMin, {1, 2, 3, 5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240}, t_conn.idlePcMin, 0, L" 쉬면");
+                MoveWindow(p_idleSl, x + S(180), wy + S(78), CW - S(180), S(34), TRUE);
+                MoveWindow(p_idleDisk, x, wy + S(116), CW, S(26), TRUE);
+                MoveWindow(p_cmax, x, wy + S(152), S(176), S(26), TRUE);
+                p_cmaxSl = MakeSlider(h, 1413, p_cmaxMin, {5, 10, 15, 20, 30, 45, 60, 90, 120, 180, 240, 360, 480, 720, 1080, 1440}, t_conn.condMaxMin, 0, L" 안에 한 번");
+                MoveWindow(p_cmaxSl, x + S(180), wy + S(148), CW - S(180), S(34), TRUE);
+                MoveWindow(p_whenDesc, x, wy + S(190), CW, S(36), TRUE);
+                AddTip(p_tip, p_hourSl, L"몇 시간마다 맞출지 끌어서 고릅니다 (1시간 ~ 7일). 휠·화살표 키로도 됩니다.");
+                AddTip(p_tip, p_daySl, L"매일 맞출 시각을 끌어서 고릅니다 (15분 단위, 이 PC의 시간). 휠·화살표 키로도 됩니다.");
+                AddTip(p_tip, p_idleSl, L"마우스·키보드를 이만큼 쓰지 않으면 맞춥니다 (1분 ~ 4시간).");
+                AddTip(p_tip, p_cmaxSl, L"조건이 계속 안 맞아도 이 시간 안에는 한 번 맞춥니다 (5분 ~ 하루).");
+            }
         }
         p_wfsp = Ctl(h, L"BUTTON", L"WinFsp 설치", BS_PUSHBUTTON | WS_TABSTOP, IDP_WFSP);
         MoveWindow(p_wfsp, x, ch - S(46), S(150), S(32), TRUE);
@@ -2280,6 +2408,7 @@ static LRESULT CALLBACK PickProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         case IDP_MFOLDER: t_conn.mount.clear(); PickModeUi(); break;
         case IDP_EVERY: if (HIWORD(wp) == CBN_SELCHANGE) PickWhenUi(true); break;
+        case 1400: case 1401: case 1402: case 1403: SendMessageW(p_every, CB_SETCURSEL, LOWORD(wp) - 1400, 0); PickWhenUi(true); break;
         case IDP_IDLEPC: ChkSet(p_idlePc, !ChkGet(p_idlePc)); PickWhenUi(true); break;
         case IDP_IDLEDISK: ChkSet(p_idleDisk, !ChkGet(p_idleDisk)); PickWhenUi(true); break;
         case IDP_CMAX: ChkSet(p_cmax, !ChkGet(p_cmax)); PickWhenUi(true); break;
@@ -2339,7 +2468,7 @@ static void OpenTask(HWND owner, int idx) {
     t_idx = idx;
     if (idx >= 0) t_conn = s_conns[idx]; else { t_conn = Conn(); t_conn.onDemand = true; }
     MONITORINFO mi{sizeof mi}; GetMonitorInfoW(MonitorFromWindow(owner, MONITOR_DEFAULTTONEAREST), &mi);
-    RECT r{0, 0, S(562), std::min<int>(S(700), mi.rcWork.bottom - mi.rcWork.top - S(60))};
+    RECT r{0, 0, S(562), std::min<int>(S(760), mi.rcWork.bottom - mi.rcWork.top - S(60))};
     AdjustWindowRectExForDpi(&r, WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU, FALSE, 0, g_dpi);
     RECT o; GetWindowRect(owner, &o);
     int w = r.right - r.left, hh = r.bottom - r.top;
@@ -2719,6 +2848,8 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE, PWSTR cmdLine, int) {
     wc.lpfnWndProc = PairProc; wc.lpszClassName = L"MydrivePair";
     RegisterClassExW(&wc);
     wc.lpfnWndProc = PanelProc; wc.lpszClassName = L"MydrivePanel";
+    RegisterClassExW(&wc);
+    wc.lpfnWndProc = SliderProc; wc.lpszClassName = L"MydriveSlider";
     RegisterClassExW(&wc);
 
     HWND h = CreateWindowExW(WS_EX_TOOLWINDOW, L"MydriveMain", L"Mydrive", WS_POPUP, 0, 0, 0, 0, nullptr, nullptr, inst, nullptr);   // 보이지 않는 창 (트레이용)
