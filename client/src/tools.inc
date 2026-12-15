@@ -400,6 +400,7 @@ static void MoveToBatch() {
 }
 
 static void ShellCmd(const std::wstring& cmd, const std::wstring& path) {
+    if (cmd == L"settings") { OpenSettings(); return; }   // Mydrive.exe --settings x : 설정 창 (시험·바로 가기용)
     if (cmd == L"move-to") { g_moveBatch.push_back(path); SetTimer(g_main, MOVE_TIMER, 700, nullptr); return; }
     // Mydrive.exe --add-cloud drive:H  (구글 드라이브를 H: 로) — 웹드라이브 탭의 [Google Drive]/[OneDrive] 와 같음
     if (cmd == L"add-cloud") {
