@@ -1067,6 +1067,16 @@ static void ChipRow(HWND h, HWND edit, HWND unit, int y, std::initializer_list<s
     s_chips.push_back(c);
     ChipSync(k);
 }
+static HWND MakeSlider(HWND parent, int id, HWND edit, std::vector<int> stops, int value, int kind, const wchar_t* suffix, HWND combo2);
+// 설정 창 끌개 한 줄: 숫자 칸은 숨겨 값만 담음
+static HWND SliderRow(HWND h, HWND edit, HWND unit, int y, std::vector<int> stops, int kind, const wchar_t* suffix) {
+    (void)h;
+    ShowWindow(edit, SW_HIDE); ShowWindow(unit, SW_HIDE);
+    HWND sl = MakeSlider(s_panel[s_curPage], 0, edit, std::move(stops), _wtoi(Trim(GetText(edit)).c_str()), kind, suffix, nullptr);
+    MoveWindow(sl, s_cx, y - S(3), s_cw, S(34), TRUE);
+    s_page[s_curPage].push_back(sl);
+    return sl;
+}
 static HWND Unit(HWND h, const wchar_t* t, int x, int y) {
     HWND u = SCtl(h, L"STATIC", t, SS_LEFT | SS_NOPREFIX, 0);
     MoveWindow(u, x, y + S(4), S(320), S(20), TRUE);
@@ -1341,16 +1351,16 @@ static void CreateSettingsControls(HWND h) {
     s_curPage = 3; s_mark = 0;
     y = Head(h, S(22), L"맞추는 때", true);
     s_quiet = NumEdit(h, g_cfg.quietSec, IDS_QUIET, s_cx, y, nw);
-    ChipRow(h, s_quiet, Unit(h, L"초", ux, y), y, {{0, L"바로"}, {2, L"2초"}, {5, L"5초"}, {10, L"10초"}});
+    SliderRow(h, s_quiet, Unit(h, L"초", ux, y), y, {0, 1, 2, 3, 5, 10, 15, 20, 30, 45, 60}, 3, L" 조용하면 맞춤");
     y = Field(h, y, L"수정이 몰릴 때", L"파일이 계속 바뀌는 동안은 기다렸다가, 이만큼 조용해지면 한 번에 맞춥니다.",
               L"압축 풀기·빌드·대량 복사처럼 짧은 시간에 수백 개가 바뀔 때\n하나하나 따라가지 않고 끝난 뒤 한 번에 맞춥니다.\n"
               L"방금 저장된 파일도 이 시간이 지나야 올립니다 (아직 쓰는 중일 수 있어서). 기본값 2초.", {s_quiet}, S(28));
     s_defer = NumEdit(h, g_cfg.maxDeferSec, IDS_DEFER, s_cx, y, nw);
-    ChipRow(h, s_defer, Unit(h, L"초", ux, y), y, {{30, L"30초"}, {60, L"1분"}, {180, L"3분"}, {300, L"5분"}});
+    SliderRow(h, s_defer, Unit(h, L"초", ux, y), y, {10, 20, 30, 45, 60, 90, 120, 180, 200, 300, 600}, 3, L" 지나면 그래도");
     y = Field(h, y, L"최대로 미루는 시간", L"변경이 끝없이 이어져도 이 시간마다 한 번은 맞춥니다.",
               L"예: 로그 파일이 계속 커지는 폴더. 기본값 30초.", {s_defer}, S(28));
     s_rescan = NumEdit(h, g_cfg.rescanMin, IDS_RESCAN, s_cx, y, nw);
-    ChipRow(h, s_rescan, Unit(h, L"분", ux, y), y, {{1, L"1분"}, {5, L"5분"}, {15, L"15분"}, {60, L"1시간"}});
+    SliderRow(h, s_rescan, Unit(h, L"분", ux, y), y, {1, 2, 3, 5, 10, 15, 30, 60, 120, 240}, 0, L"마다");
     y = Field(h, y, L"다시 확인 간격", L"알림을 놓쳤을 때를 대비해 이 간격으로 PC 폴더 전체를 다시 훑습니다.",
               L"평소에는 PC 변경은 Windows 알림으로, NAS 변경은 서버 알림으로 바로 압니다.\n"
               L"이 확인은 혹시 놓친 것을 잡는 안전장치입니다. 폴더가 매우 크면 늘리세요. 기본값 5분.", {s_rescan}, S(28));
@@ -1927,6 +1937,7 @@ static HWND p_cmax, p_cmaxMin, p_cmaxL;   // 그래도 최대 ~분 안에는 한
 struct SliderData { HWND edit = nullptr, combo2 = nullptr; std::vector<int> stops; int idx = 0, kind = 0; bool drag = false; std::wstring suffix; };
 static std::wstring SliderText(const SliderData& d, int v) {
     if (d.kind == 2) return Fmt(L"%02d:%02d", v / 60, v % 60);
+    if (d.kind == 3) return v == 0 ? std::wstring(L"바로") : (v >= 60 ? (v % 60 ? Fmt(L"%d분 %d초", v / 60, v % 60) : Fmt(L"%d분", v / 60)) : Fmt(L"%d초", v)) + d.suffix;
     if (d.kind == 1) return (v % 24 == 0 && v >= 24 ? Fmt(L"%d일", v / 24) : Fmt(L"%d시간", v)) + d.suffix;
     std::wstring t = v >= 60 ? (v % 60 ? Fmt(L"%d시간 %d분", v / 60, v % 60) : Fmt(L"%d시간", v / 60)) : Fmt(L"%d분", v);
     return t + d.suffix;
@@ -1941,6 +1952,8 @@ static void SliderSet(HWND h, int idx, bool notify) {
         if (d->combo2) SendMessageW(d->combo2, CB_SETCURSEL, (v % 60) / 5, 0);
     } else if (d->edit) SetWindowTextW(d->edit, std::to_wstring(v).c_str());
     InvalidateRect(h, nullptr, FALSE);
+    // 설정 창의 끌개면 바로 적용
+    if (notify) for (HWND pn : s_panel) if (pn && GetParent(h) == pn) { ScheduleApply(); break; }
 }
 static int SliderTrackW(const RECT& r) { return r.right - r.left - S(130); }   // 오른쪽 S(122) 는 값 글자
 static void SliderFromX(HWND h, int x) {
@@ -1960,7 +1973,10 @@ static LRESULT CALLBACK SliderProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_LBUTTONDOWN: if (!d) break; SetFocus(h); SetCapture(h); d->drag = true; SliderFromX(h, GET_X_LPARAM(lp)); return 0;
     case WM_MOUSEMOVE: if (d && d->drag) SliderFromX(h, GET_X_LPARAM(lp)); return 0;
     case WM_LBUTTONUP: if (d && d->drag) { d->drag = false; ReleaseCapture(); } return 0;
-    case WM_MOUSEWHEEL: if (d) SliderSet(h, d->idx + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1), true); return 0;
+    case WM_MOUSEWHEEL:   // 휠은 누른 뒤(포커스)에만 값, 아니면 화면 스크롤로 넘김
+        if (d && GetFocus() == h) SliderSet(h, d->idx + (GET_WHEEL_DELTA_WPARAM(wp) > 0 ? 1 : -1), true);
+        else return SendMessageW(GetParent(h), msg, wp, lp);
+        return 0;
     case WM_KEYDOWN:
         if (!d) break;
         if (wp == VK_LEFT || wp == VK_DOWN) { SliderSet(h, d->idx - 1, true); return 0; }
