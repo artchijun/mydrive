@@ -778,6 +778,7 @@ static std::vector<ChipSet> s_chips;
 // 바로 적용: 바꾸면 잠시 뒤 저장 (연결·작업·규칙이 바뀐 때만 동기화를 다시 시작), [되돌리기]는 창을 연 때로
 static bool s_ready = false;
 static AppCfg s_orig;
+static std::string s_lastSig;   // 마지막으로 동기화를 시작한 설정 (견주어 바뀐 때만 다시 시작)
 static void ScheduleApply();
 static int s_panelH[kPages];
 static int s_curPage = 0, s_sel = -1, s_cx = 0, s_cw = 0, s_sideW = 0, s_barH = 0;
@@ -1149,7 +1150,7 @@ static void Settings_UpdateUi() {
 }
 static void CreateSettingsControls(HWND h) {
     s_descs.clear(); s_labels.clear(); s_heads.clear(); s_lines.clear(); for (auto& p : s_page) p.clear();
-    s_chips.clear(); s_ready = false; s_orig = g_cfg;
+    s_chips.clear(); s_ready = false; s_orig = g_cfg; s_lastSig.clear();
     s_sel = -1; s_testOk = -1; s_pairUser.clear();
     if (s_fontHead) DeleteObject(s_fontHead);
     s_fontHead = CreateFontW(-MulDiv(11, g_dpi, 72), 0, 0, 0, FW_SEMIBOLD, 0, 0, 0, DEFAULT_CHARSET, 0, 0, CLEARTYPE_QUALITY, 0, L"맑은 고딕");
@@ -1731,7 +1732,6 @@ static void ApplySettings(HWND h) {
     SaveCfg(); ApplyStartup();
     // 동기화에 닿는 것이 바뀐 때만 다시 시작 (자동 실행·자동 업데이트만 바꾸면 그대로)
     auto sig = [](json j) { j.erase("startWithWindows"); j.erase("autoUpdate"); return j.dump(); };
-    static std::string s_lastSig;
     std::string now = sig(CfgJson());
     if (s_lastSig.empty()) s_lastSig = sig([] { AppCfg keep = g_cfg; g_cfg = s_orig; json j = CfgJson(); g_cfg = keep; return j; }());
     if (now != s_lastSig) {
