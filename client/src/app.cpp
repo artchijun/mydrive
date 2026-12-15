@@ -780,6 +780,7 @@ static bool s_ready = false;
 static AppCfg s_orig;
 static std::string s_lastSig;   // 마지막으로 동기화를 시작한 설정 (견주어 바뀐 때만 다시 시작)
 static void ScheduleApply();
+static void SetHint(const std::wstring& t, bool bad);
 static int s_panelH[kPages];
 static int s_curPage = 0, s_sel = -1, s_cx = 0, s_cw = 0, s_sideW = 0, s_barH = 0;
 static size_t s_mark = 0;          // Field: 이 번호부터가 이번 항목의 컨트롤 (이름 아래로 내림)
