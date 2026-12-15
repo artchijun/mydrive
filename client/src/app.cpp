@@ -748,7 +748,7 @@ static bool DarkMsg(HWND h, UINT msg, WPARAM wp, LPARAM lp, LRESULT& out) {
 }
 
 // ---------- 설정 창: 왼쪽 메뉴 5개 (보이는 순서: 동기화 작업 · 서버 연결 · 규칙과 저장 공간 · 속도와 시작 · 업데이트) ----------
-//   메뉴마다 따로 스크롤되는 면(패널)이 있고, 아래 [저장]·[취소]는 늘 보임.
+//   메뉴마다 따로 스크롤되는 면(패널)이 있고, 아래 적용 상태와 [되돌리기]·[닫기]는 늘 보임.
 //   항목 = 굵은 이름 → 입력 칸 → 회색 짧은 설명 (마우스를 올리면 자세한 설명)
 enum { IDS_SERVER = 500, IDS_TOKEN, IDS_TEST, IDS_TESTRES, IDS_LIST, IDS_ROOT, IDS_LOCAL, IDS_BROWSE, IDS_ADD, IDS_REMOVE,
        IDS_LIMIT, IDS_STARTUP, IDS_SAVE, IDS_CANCEL, IDS_TAB, IDS_PICK, IDS_PRIO, IDS_HIGH, IDS_EXCL, IDS_MAXSIZE,
@@ -1240,13 +1240,13 @@ static void CreateSettingsControls(HWND h) {
         s_remove = tool(L"\xE74D제거", IDS_REMOVE, s_cx + 2 * (tw + S(8)), tw, false);
         s_webBtn = tool(L"\xE8CD연결 끊기", IDS_WEBTOGGLE, s_cx + 3 * (tw + S(8)), S(98), false);   // 위·아래 단추와 겹치지 않게
         ShowWindow(s_webBtn, SW_HIDE);
-        AddTip(s_tip, s_webBtn, L"웹드라이브 연결을 끊거나 다시 붙입니다 (바로 적용, [저장] 필요 없음).\n끊으면 드라이브가 탐색기에서 사라지고, 고치던 파일은 먼저 NAS로 올린 뒤 끊습니다. 다음에 Mydrive를 켜도 끊긴 채로 둡니다.");
+        AddTip(s_tip, s_webBtn, L"웹드라이브 연결을 끊거나 다시 붙입니다 (바로 적용).\n끊으면 드라이브가 탐색기에서 사라지고, 고치던 파일은 먼저 NAS로 올린 뒤 끊습니다. 다음에 Mydrive를 켜도 끊긴 채로 둡니다.");
         s_moveUp = tool(L"\xE70E", IDS_MOVEUP, s_cx + s_cw - 2 * bw - S(6), bw, true);
         s_moveDn = tool(L"\xE70D", IDS_MOVEDN, s_cx + s_cw - bw, bw, true);
         SetPropW(s_addPair, L"accent", (HANDLE)1);
         AddTip(s_tip, s_addPair, L"새 동기화 작업 — NAS 폴더와 이 PC의 폴더를 고르고, 받을 폴더와 받는 방식을 정합니다.");
         AddTip(s_tip, s_pick2, L"고른 작업 편집 — 받을 폴더(체크 목록) · 받는 방식 · PC 폴더.\n표에서 두 번 눌러도 됩니다.");
-        AddTip(s_tip, s_remove, L"고른 작업 제거 — 동기화만 멈추고, NAS와 PC의 파일은 그대로 남습니다.\n[저장]을 눌러야 적용됩니다.");
+        AddTip(s_tip, s_remove, L"고른 작업 제거 — 동기화만 멈추고, NAS와 PC의 파일은 그대로 남습니다.\n누르면 바로 적용됩니다 (창 아래 [되돌리기]로 되살림).");
         AddTip(s_tip, s_moveUp, L"위로 — 위에 있는 작업이 먼저 맞춰집니다.\n위 작업이 파일을 옮기는 동안 아래 작업은 잠시 기다립니다.");
         AddTip(s_tip, s_moveDn, L"아래로");
         y += th + S(6);
@@ -2194,7 +2194,7 @@ static LRESULT CALLBACK PickProc(HWND h, UINT msg, WPARAM wp, LPARAM lp) {
         SetPropW(p_browse, L"ico", (HANDLE)1);
         AddTip(p_tip, p_local, L"NAS 폴더와 같은 내용으로 맞출 이 PC의 폴더입니다 (웹드라이브면 NAS 내용이 보일 자리).");
         p_gd = Ctl(h, L"STATIC", t_idx < 0 ? L"없는 폴더면 새로 만듭니다. 이미 파일이 있어도 지우지 않고, 같은 이름·다른 내용이면 둘 다 남깁니다."
-                                         : L"바꾸면 [저장] 뒤 새 폴더에서 처음 맞추기를 다시 합니다. 원래 폴더의 파일은 그대로 남습니다.", SS_LEFT | SS_NOPREFIX, IDP_DESC + 1);
+                                         : L"바꾸면 [확인] 뒤 새 폴더에서 처음 맞추기를 다시 합니다. 원래 폴더의 파일은 그대로 남습니다.", SS_LEFT | SS_NOPREFIX, IDP_DESC + 1);
         SendMessageW(p_gd, WM_SETFONT, (WPARAM)g_fontSmall, TRUE); MoveWindow(p_gd, x, S(374), CW, S(36), TRUE);
         p_mdesc = Ctl(h, L"STATIC", L"폴더마다 다르게 하려면 [받을 폴더] 탭의 '항상 이 PC에' 칸을 체크하세요.\n탐색기에서 오른쪽 클릭 → Mydrive → 항상 이 장치에 유지 / 공간 확보로도 바꿀 수 있습니다.", SS_LEFT | SS_NOPREFIX, IDP_DESC);
         SendMessageW(p_mdesc, WM_SETFONT, (WPARAM)g_fontSmall, TRUE); MoveWindow(p_mdesc, x, S(414), CW, S(44), TRUE);
