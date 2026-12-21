@@ -788,6 +788,17 @@ bool Engine::DeleteRemote(const std::string& p, const BaseE& b) {
     return true;
 }
 
+void Engine::BatchAdd(const std::string& p, bool del, bool onPC) {
+    int64_t sz = 0; if (auto bi = base_.find(p); bi != base_.end()) sz = std::max<int64_t>(bi->second.ls, bi->second.rs);
+    std::lock_guard<std::mutex> g(cfMu_);
+    if (!batch_.active) { batch_ = BatchInfo{}; batch_.active = true; batch_.start = GetTickCount64(); batchPaths_.clear(); batchStall_ = 0; batchLast_ = -1; }
+    batch_.del = del; batch_.onPC = onPC;
+    if (batchPaths_.insert(p).second) { batch_.total++; batch_.bytes += sz; }
+}
+void Engine::BatchTick(const std::string& p) {
+    std::lock_guard<std::mutex> g(cfMu_);
+    if (batch_.active && batchPaths_.erase(p)) batch_.done++;
+}
 bool Engine::DeleteLocal(const std::string& p) {
     std::wstring a = Abs(cfg_.localRoot, p).substr(4);   // 휴지통 기능은 \\?\ 를 못 받음
     a.push_back(L'\0');
@@ -1304,6 +1315,7 @@ bool Engine::RunPass() {
                 auto f = idx.find(p);
                 if (f == idx.end() || f->second->a != (onPC ? DelR : DelL)) continue;
                 if (onPC) allowDelR_.insert(p); else allowDel_.insert(p);
+                BatchAdd(p, true, onPC);
                 nc++;
             }
             for (auto& [p0, onPC] : pr) {
@@ -1314,6 +1326,7 @@ bool Engine::RunPass() {
                     Item& it = *f->second;
                     if (it.a != (onPC ? DelR : DelL)) continue;
                     allowDel_.erase(p); allowDelR_.erase(p);
+                    BatchAdd(p, false, onPC);
                     base_.erase(p); dirty_ = true; if (p == p0) nr++;
                     if (it.a == DelR) { auto ri = remote_.find(p); it.a = (ri != remote_.end() && ri->second.d) ? MkL : Down; }
                     else { auto li = local_.find(p); it.a = (li != local_.end() && li->second.d) ? MkR : Up; }
@@ -1332,18 +1345,33 @@ bool Engine::RunPass() {
             for (auto& it : items) {
                 if (it.a != (pc ? DelR : DelL) || !inGrp(it.p, rel)) continue;
                 if (pc) allowDelR_.insert(it.p); else allowDel_.insert(it.p);
+                BatchAdd(it.p, true, pc);
                 nc++;
             }
         for (auto& [rel, pc] : gr)
             for (auto& it : items) {
                 if (it.a != (pc ? DelR : DelL) || !inGrp(it.p, rel)) continue;
                 if (pc ? allowDelR_.count(it.p) : allowDel_.count(it.p)) continue;   // 이미 지우기로 정한 것(옮긴 것으로 처리 등)은 되살리지 않음
+                BatchAdd(it.p, false, pc);
                 base_.erase(it.p); dirty_ = true; nr++;
                 if (it.a == DelR) { auto ri = remote_.find(it.p); it.a = (ri != remote_.end() && ri->second.d) ? MkL : Down; }
                 else { auto li = local_.find(it.p); it.a = (li != local_.end() && li->second.d) ? MkR : Up; }
             }
         if (nc) Event("✔ 지우기 확인", cfg_.name, std::to_string(nc) + "개 — 고른 묶음만 반대쪽에서도 지움");
         if (nr) Event("↺ 되살림", cfg_.name, std::to_string(nr) + "개 — 고른 묶음만 사라진 쪽에 다시 만듦");
+    }
+    {   // 정한 묶음의 진행: 아직 할 일이 남은 것을 세어 '몇 개 중 몇 개' (지우기는 아래에서 하나씩도 셈)
+        std::lock_guard<std::mutex> g(cfMu_);
+        if (batch_.active) {
+            int rem = 0; for (auto& it : items) if (batchPaths_.count(it.p)) rem++;
+            batch_.done = std::max(batch_.done, batch_.total - rem);
+            if (rem == 0) { batch_.active = false; batch_.end = GetTickCount64(); batch_.done = batch_.total; batch_.stuck = 0; batchPaths_.clear(); }
+            else {
+                // 세 번 넘게 줄지 않으면 '남은 것'으로 보여 줌 (쓰는 중인 파일 등)
+                if (rem == batchLast_) batchStall_++; else batchStall_ = 0;
+                batchLast_ = rem; batch_.stuck = batchStall_ >= 3 ? rem : 0;
+            }
+        }
     }
     {   // 지금 지울 목록에 없는 것은 잊음
         std::set<std::string> dl, dr; for (auto& it : items) { if (it.a == DelL) dl.insert(it.p); if (it.a == DelR) dr.insert(it.p); }
@@ -1934,8 +1962,8 @@ bool Engine::RunPass() {
         if (it.a == DelL && !local_.count(p)) { stats.pending--; continue; }   // 위에서 이미 지워짐
         bool okL = !holdL || allowDel_.count(p);   // 보류 중이어도 [옮긴 것으로 처리]한 것은 지움
         if (it.a == DelL && okL && !local_[p].d && Busy(p, true)) { stats.pending--; continue; }
-        if (it.a == DelL && okL) { if (DeleteLocal(p)) { gone.insert(p); any = true; } }
-        if (it.a == DelR && (!holdR || allowDelR_.count(p))) { auto bi = base_.find(p); if (bi != base_.end() && DeleteRemote(p, bi->second)) { gone.insert(p); any = true; } }
+        if (it.a == DelL && okL) { if (DeleteLocal(p)) { gone.insert(p); any = true; BatchTick(p); } }
+        if (it.a == DelR && (!holdR || allowDelR_.count(p))) { auto bi = base_.find(p); if (bi != base_.end() && DeleteRemote(p, bi->second)) { gone.insert(p); any = true; BatchTick(p); } }
         stats.pending--;
     }
     prof_[3] = GetTickCount64() - T0;

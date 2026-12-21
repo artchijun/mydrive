@@ -171,6 +171,14 @@ public:
     void ConfirmPaths(const std::vector<std::pair<std::string, bool>>& v) { { std::lock_guard<std::mutex> g(cfMu_); pathConfirm_.insert(pathConfirm_.end(), v.begin(), v.end()); } runNow_ = true; Kick(); }
     void RestorePaths(const std::vector<std::pair<std::string, bool>>& v) { { std::lock_guard<std::mutex> g(cfMu_); pathRestore_.insert(pathRestore_.end(), v.begin(), v.end()); } runNow_ = true; Kick(); }
     // 묶음 하나만 정하기: 그 폴더(rel)의 'PC에서 사라짐'(lostOnPC) 또는 'NAS에서 사라짐' 항목만 지우거나 되살림
+    // 보류를 [지우기]·[되살리기]로 정한 뒤의 진행 (팝업이 진행 막대·결과 카드로 보여 줌)
+    struct BatchInfo { bool active = false, del = true, onPC = false; int total = 0, done = 0, stuck = 0; int64_t bytes = 0; uint64_t start = 0, end = 0; };
+    BatchInfo Batch() { std::lock_guard<std::mutex> g(cfMu_); return batch_; }
+    void BatchSeen() { std::lock_guard<std::mutex> g(cfMu_); if (!batch_.active) batch_ = BatchInfo{}; }   // 결과 카드를 닫음
+private:
+    void BatchAdd(const std::string& p, bool del, bool onPC);   // 결정할 때 (cfMu_ 밖)
+    void BatchTick(const std::string& p);                      // 하나 지웠을 때
+public:
     void ConfirmDir(const std::string& rel, bool lostOnPC) { { std::lock_guard<std::mutex> g(cfMu_); grpConfirm_.push_back({rel, lostOnPC}); } runNow_ = true; Kick(); }
     void RestoreDir(const std::string& rel, bool lostOnPC) { { std::lock_guard<std::mutex> g(cfMu_); grpRestore_.push_back({rel, lostOnPC}); } runNow_ = true; Kick(); }
     int64_t HeldSinceMs() { std::lock_guard<std::mutex> g(cfMu_); return heldSince_; }   // 처음 알아챈 때
@@ -255,6 +263,7 @@ private:
     std::atomic<bool> resync_{false};
     uint64_t lastResync_ = 0;
     std::mutex cfMu_;
+    BatchInfo batch_; std::set<std::string> batchPaths_; int batchStall_ = 0, batchLast_ = -1;   // 정한 묶음의 진행
     std::vector<std::string> newConf_;
     std::vector<HeldDir> heldDirs_; int heldGroups_ = 0; int64_t heldSince_ = 0;
     // 옮겨진 것 알아채기 (위 HeldMoved). movedTo_/movedN_/movedConn_ 은 cfMu_ 로 보호

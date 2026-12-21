@@ -497,6 +497,7 @@ enum Hit {
     H_HCARD = 7950,        // + 카드*2 (+0 지우기, +1 되살리기) — 원인별 카드에서 고르기
     H_HAPPLY = 7960,       // [이대로 처리]
     H_HALLDEL = 7970, H_HALLRES = 7971,   // 카드 전체 [전부 지우기] [전부 되살리기]
+    H_BATBIN = 7980, H_BATLOG = 7981, H_BATX = 7982,   // 처리 결과 카드 [휴지통 열기] [기록 보기] [✕]
     H_CONNSYNC = 8000,     // + 연결 번호 (이 작업만 지금 동기화)
     H_SUMCHIP = 100,       // + 0..3
     H_LOGF = 120,          // + 0..3
@@ -1278,11 +1279,67 @@ static void DrawStats(Rect r) {
     }
 }
 
+// ---------- [지우기]·[되살리기]를 누른 뒤: 진행 막대 → 결과 카드 ----------
+//   엔진마다 정한 묶음의 진행(Batch)을 모아 하나로. 끝난 뒤 90초 동안(또는 ✕ 전까지) 결과를 남김.
+struct BatchView { bool any = false, active = false, del = true, onPC = false; int total = 0, done = 0, stuck = 0; int64_t bytes = 0; uint64_t end = 0; };
+static std::map<const void*, bool> g_batchWas;   // 엔진마다 바로 전 '진행 중' (끝날 때 알림 한 번)
+static BatchView GetBatch() {
+    BatchView v; uint64_t now = GetTickCount64();
+    for (auto& e : g_engines) {
+        auto b = e->Batch();
+        bool was = g_batchWas[e.get()];
+        if (was && !b.active && b.total > 0)   // 방금 끝남 → 알림 영역에 한 번
+            TrayBalloon(b.del ? L"지우기를 마쳤습니다" : L"되살리기를 마쳤습니다",
+                        Fmt(L"%d개", b.total) + (b.bytes > 0 ? L" · " + SizeText(b.bytes) : L"") + L" — " + W(e->cfg().name) +
+                        (b.del ? (b.onPC ? L"\nNAS 의 #recycle 에서 되살릴 수 있습니다." : L"\nPC 휴지통에서 되살릴 수 있습니다.") : L""), NIIF_INFO);
+        g_batchWas[e.get()] = b.active;
+        if (b.total == 0) continue;
+        if (!b.active && now - b.end > 90000) continue;
+        v.any = true; v.active |= b.active; v.del = b.del; v.onPC = b.onPC;
+        v.total += b.total; v.done += b.done; v.stuck += b.stuck; v.bytes += b.bytes; v.end = std::max(v.end, b.end);
+    }
+    return v;
+}
+static float BatchHeight(const BatchView& v) { return !v.any ? 0.f : v.active ? (v.stuck ? 86.f : 66.f) : 72.f; }
+static void DrawBatch(Rect r, const BatchView& v) {
+    bool ok = !v.active;
+    UINT32 edge = ok ? 0xFF2F6B4F : 0xFF3A5A8C, fill = ok ? 0xFF1C2A24 : 0xFF1C2433;
+    g_cv.Fill(r, Hex(edge), 10);
+    g_cv.Fill({r.l + 1, r.t + 1, r.r - 1, r.b - 1}, Hex(fill), 9);
+    Rect in{r.l + 14, r.t + 10, r.r - 14, r.b - 10};
+    std::wstring where = v.del ? (v.onPC ? L"NAS #recycle 로" : L"PC 휴지통으로") : (v.onPC ? L"PC에 다시 만듦" : L"NAS에 다시 올림");
+    if (!ok) {
+        g_cv.Icon(0xE895, {in.l, in.t, in.l + 16, in.t + 20}, Hex(0xFF8FB4FF), 13);
+        g_cv.Text(Fmt(v.del ? L"%d개 지우는 중" : L"%d개 되살리는 중", v.total), {in.l + 22, in.t, in.r, in.t + 20}, col::Text(), {13, DWRITE_FONT_WEIGHT_SEMI_BOLD});
+        g_cv.Text(Fmt(L"%d / %d", v.done, v.total) + L" · " + where, {in.l, in.t, in.r, in.t + 20}, Hex(0xFFAAB4C0), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Right});
+        float by = in.t + 28, w = in.r - in.l;
+        g_cv.Fill({in.l, by, in.r, by + 6}, Hex(0xFF2C3442), 3);
+        float f = v.total ? std::min(1.f, (float)v.done / v.total) : 0.f;
+        if (f > 0) g_cv.Fill({in.l, by, in.l + std::max(6.f, w * f), by + 6}, Hex(0xFF4C8DFF), 3);
+        if (v.stuck) g_cv.Text(Fmt(L"⚠ %d개가 줄지 않습니다 — 쓰는 중이거나 잠긴 파일일 수 있어 계속 다시 해 봅니다", v.stuck),
+                               {in.l, by + 14, in.r, by + 34}, Hex(0xFFFFB05C), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, false, true});
+        return;
+    }
+    // 끝: ✅ 765개 지웠습니다 · 21 GB · 09:21  [휴지통 열기] [기록 보기] ✕
+    SYSTEMTIME st; GetLocalTime(&st);
+    int ago = (int)((GetTickCount64() - v.end) / 60000);
+    std::wstring when = ago <= 0 ? L"방금" : Fmt(L"%d분 전", ago);
+    g_cv.Icon(0xE73E, {in.l, in.t, in.l + 16, in.t + 20}, Hex(0xFF38D39F), 13);
+    g_cv.Text(Fmt(v.del ? L"%d개 지웠습니다" : L"%d개 되살렸습니다", v.total) + (v.bytes > 0 ? L" · " + SizeText(v.bytes) : L"") + L" · " + when,
+              {in.l + 22, in.t, in.r - 24, in.t + 20}, col::Text(), {13, DWRITE_FONT_WEIGHT_SEMI_BOLD, ui::Left, false, true});
+    Btn(H_BATX, {in.r - 20, in.t, in.r, in.t + 20}, L"", 0xE711, L"닫기", 0, 10);
+    g_cv.Text(v.del ? (v.onPC ? L"NAS 의 #recycle 에서 되살릴 수 있습니다" : L"PC 휴지통에서 되살릴 수 있습니다") : (v.onPC ? L"PC에 다시 만들었습니다" : L"NAS에 다시 올렸습니다"),
+              {in.l + 22, in.t + 24, in.r, in.t + 44}, Hex(0xFF9FB8AA), {11});
+    float bx = in.r;
+    float w2 = BtnW(L"기록 보기", 0xE81C, 10.5f, 8); Btn(H_BATLOG, {bx - w2, in.t + 24, bx, in.t + 48}, L"기록 보기", 0xE81C, L"[기록] 탭에서 무엇을 했는지 봅니다", 0, 10.5f); bx -= w2 + 6;
+    if (v.del && !v.onPC) { float w1 = BtnW(L"휴지통 열기", 0xE74D, 10.5f, 8); Btn(H_BATBIN, {bx - w1, in.t + 24, bx, in.t + 48}, L"휴지통 열기", 0xE74D, L"Windows 휴지통을 엽니다", 0, 10.5f); }
+}
 static void DrawNowTab(Rect r, const Overall& o) {
     float y = r.t;
     DrawStats({r.l, y, r.r, y + 56}); y += 64;
     float bh = BarHeight();
     DrawBar({r.l, y, r.r, y + bh}, o); y += bh + 10;
+    { BatchView bv = GetBatch(); if (bv.any) { float h = BatchHeight(bv); DrawBatch({r.l, y, r.r, y + h}, bv); y += h + 10; } }
     // 삭제 확인이 필요할 때는 '지금' 칸을 빼고 그 자리를 묶음 목록에 씀 (창 높이는 그대로라 넘치면 아래 버튼이 잘림)
     if (o.held == 0) { float nh = NowHeight(o); DrawNow({r.l, y, r.r, y + nh}, o); y += nh + 10; }
     if (o.held > 0) {
@@ -2139,6 +2196,9 @@ static void OnClick(int id) {
         AddAlert(A_CONFIRM, Fmt(L"대량 삭제 확인: 지움 %lld개 · 되살림 %lld개", td, trr));
         g_lineDel.clear(); g_fileDel.clear(); g_heldOpen.clear(); g_heldFiles.clear(); g_heldFilesN = 0;
     }
+    else if (id == H_BATX) { for (auto& e : g_engines) e->BatchSeen(); }
+    else if (id == H_BATLOG) { g_tab = 2; g_legend = false; }
+    else if (id == H_BATBIN) ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL);
     else if (id == H_HALLDEL || id == H_HALLRES) {   // 카드 전체
         bool del = id == H_HALLDEL;
         Overall o = GetOverall();
