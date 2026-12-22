@@ -36,8 +36,10 @@ object Thumbs {
     private const val DISK_MAX = 400L * 1024 * 1024
     @Volatile private var diskUsed = -1L
 
-    private fun ctx0(iv: ImageView) = iv.context.applicationContext
-    private fun disk(ctx: Context): File = dir ?: File(ctx.cacheDir, "thumbs").also { it.mkdirs(); dir = it }
+    private fun disk(ctx: Context): File = dir ?: File(ctx.cacheDir, "thumbs").also { d ->
+        d.mkdirs(); dir = d
+        pool.execute { d.listFiles { _, n -> n.startsWith("orig_") }?.forEach { it.delete() } }   // 0.5.22 까지 방향을 잃은 채 만들어 둔 것
+    }
 
     fun cached(key: String): Bitmap? = mem.get(key)
 
@@ -47,7 +49,7 @@ object Thumbs {
         noThumb["$ns|$type|$cacheKey"]?.let { t -> System.currentTimeMillis() - t < 10 * 60_000 } ?: false
 
     /** iv 에 썸네일을 넣음. 같은 칸이 다른 사진으로 재활용되면 늦게 온 그림은 버림 */
-    fun load(iv: ImageView, ns: String, unitId: Long, cacheKey: String, size: String, type: String = "unit", onDone: ((Bitmap?) -> Unit)? = null) {
+    fun load(iv: ImageView, ns: String, unitId: Long, cacheKey: String, size: String, type: String = "unit", item: Item? = null, onDone: ((Bitmap?) -> Unit)? = null) {
         val key = "$ns|$type|$cacheKey|$size"
         val same = iv.tag == key && iv.drawable != null   // 같은 사진을 다시 그리는 것(목록 새로 고침): 있던 그림을 지우지 않음
         iv.tag = key
@@ -59,7 +61,10 @@ object Thumbs {
             // ① 휴대폰 캐시에 있으면 바로
             val hit = try { fromDisk(ctx, key, cacheKey, size, type) } catch (e: Exception) { null }
             if (hit != null) { main.post { if (iv.tag == key) { iv.setImageBitmap(hit); onDone?.invoke(hit) } }; return@execute }
-            // ② NAS 에서 (많이 함께)
+            // ② 같은 파일이 휴대폰에 있으면 서버에 묻지 않고 거기서
+            val own = item?.let { fromPhone(ctx, it, size) }
+            if (own != null) { mem.put(key, own); main.post { if (iv.tag == key) { iv.setImageBitmap(own); onDone?.invoke(own) } }; return@execute }
+            // ③ NAS 에서 (많이 함께)
             net.execute {
                 if (iv.tag != key) return@execute
                 // 연결이 잠깐 끊긴 것(터널)이면 두 번까지 다시 — 서버가 '없음'이라고 한 것(SynoError)은 바로 포기
@@ -72,6 +77,14 @@ object Thumbs {
             }
         }
     }
+    /** 일하는 스레드에서: 휴대폰에 있는 똑같은 파일의 썸네일 (안드로이드가 방향까지 맞춰 줌). 없으면 null */
+    private fun fromPhone(ctx: Context, it: Item, size: String): Bitmap? = Library.phoneSame(it)?.let { p ->
+        val px = when (size) { "xl" -> 1280; "m" -> 512; else -> 320 }
+        try { ctx.contentResolver.loadThumbnail(p.uri, android.util.Size(px, px), null) } catch (e: Exception) { null }
+    }
+    /** 메모리에 있는 이 사진의 그림 (작은 것이라도) — 크게 보기에서 먼저 보여 줄 것 */
+    fun anyCached(ns: String, it: Item): Bitmap? =
+        mem.get("$ns|unit|${it.cacheKey}|xl") ?: mem.get("$ns|unit|${it.cacheKey}|m") ?: mem.get("$ns|unit|${it.cacheKey}|sm") ?: mem.get("$ns|orig|${it.cacheKey}|sm")
     private fun fromDisk(ctx: Context, key: String, cacheKey: String, size: String, type: String): Bitmap? {
         val f = File(disk(ctx), "${type}_${cacheKey}_$size.jpg".replace('/', '_'))
         if (f.length() <= 0) return null
@@ -109,37 +122,74 @@ object Thumbs {
         }
     }
 
-    /** 시놀로지가 아직 썸네일을 못 만든 작은 사진(8MB 이하): 원본을 받아 줄여서 칸에 넣음 (만든 것은 캐시에 둠) */
+    /**
+     * 시놀로지가 아직 썸네일을 못 만든 사진: 전에 만든 것 → 휴대폰의 같은 파일 → 사진 안에 든 작은 그림(앞부분만 받음) → 원본(8MB 이하)을 받아 줄임.
+     * 만든 것은 캐시에 둠
+     */
     fun loadFromOriginal(iv: ImageView, ns: String, it: Item, onDone: (Bitmap?) -> Unit) {
         val key = "$ns|orig|${it.cacheKey}|sm"
+        val same = iv.tag == key && iv.drawable != null
         iv.tag = key
         mem.get(key)?.let { b -> iv.setImageBitmap(b); onDone(b); return }
-        File(disk(ctx0(iv)), "orig_${it.cacheKey}_320.jpg".replace('/', '_')).takeIf { f -> f.length() > 0 }?.let { f ->   // 전에 만든 것: 바로
-            BitmapFactory.decodeFile(f.path)?.let { b -> mem.put(key, b); iv.setImageBitmap(b); onDone(b); return }
-        }
-        if (it.video || it.size <= 0 || it.size > 8L * 1024 * 1024) { onDone(null); return }
+        if (!same) iv.setImageDrawable(null)
         val ctx = iv.context.applicationContext
-        net.execute {
+        fun done(b: Bitmap?) { if (b != null) mem.put(key, b); main.post { if (iv.tag == key) { if (b != null) iv.setImageBitmap(b); onDone(b) } } }
+        pool.execute {
             if (iv.tag != key) return@execute
-            val bmp = try { smallFromOriginal(ctx, ns, it) } catch (e: Exception) { null }
-            if (bmp != null) mem.put(key, bmp)
-            main.post { if (iv.tag == key) { if (bmp != null) iv.setImageBitmap(bmp); onDone(bmp) } }
+            val quick = try { origCache(ctx, it, 320).takeIf { f -> f.length() > 0 }?.let { f -> BitmapFactory.decodeFile(f.path) } ?: fromPhone(ctx, it, "sm") } catch (e: Exception) { null }
+            if (quick != null) { done(quick); return@execute }
+            if (it.video) { done(null); return@execute }
+            net.execute {
+                if (iv.tag != key) return@execute
+                done(try { smallFromOriginal(ctx, ns, it, 320, 8L * 1024 * 1024) } catch (e: Exception) { null })
+            }
         }
     }
+    private fun origCache(ctx: Context, it: Item, min: Int) = File(disk(ctx), "origr_${it.cacheKey}_${min}.jpg".replace('/', '_'))
 
-    /** 일하는 스레드에서: 원본(작은 사진만)을 받아 줄인 그림 — 썸네일이 없는 사진용. 만든 것은 디스크 캐시에 */
-    fun smallFromOriginal(ctx: Context, ns: String, it: Item, min: Int = 320): Bitmap? {
-        if (it.video || it.size <= 0 || it.size > 20L * 1024 * 1024) return null
-        val f = File(disk(ctx), "orig_${it.cacheKey}_${min}.jpg".replace('/', '_'))
+    /** 일하는 스레드에서: 썸네일이 없는 사진의 줄인 그림 (방향도 바르게). 만든 것은 디스크 캐시에. maxSize 보다 큰 원본은 통째로 받지 않음 */
+    fun smallFromOriginal(ctx: Context, ns: String, it: Item, min: Int = 320, maxSize: Long = 20L * 1024 * 1024): Bitmap? {
+        if (it.video || it.size <= 0) return null
+        val f = origCache(ctx, it, min)
         if (f.length() > 0) return BitmapFactory.decodeFile(f.path)
         val syno = Syno(ctx)
-        val bytes = syno.open({ syno.originalUrl(ns, it) }, 60_000).inputStream.use { inp -> inp.readBytes() }
-        val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-        var smp = 1; while (minOf(o.outWidth, o.outHeight) / (smp * 2) >= min) smp *= 2
-        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = smp })?.also { b ->
-            f.outputStream().use { out -> b.compress(Bitmap.CompressFormat.JPEG, 85, out) }; trim(f.length())
+        fun keep(b: Bitmap): Bitmap { f.outputStream().use { out -> b.compress(Bitmap.CompressFormat.JPEG, 85, out) }; trim(f.length()); return b }
+        // 카메라 사진(JPEG)은 앞부분에 작은 그림이 들어 있음 → 256KB 만 받아 그것을 씀
+        if (min <= 320 && it.size > 512 * 1024 && it.name.lowercase().let { n -> n.endsWith(".jpg") || n.endsWith(".jpeg") }) {
+            val head = try { syno.open({ syno.originalUrl(ns, it) }, 30_000).let { c -> try { readHead(c.inputStream, 256 * 1024) } finally { c.disconnect() } } } catch (e: java.io.IOException) { null }
+            head?.let { h -> exifThumb(h) }?.let { b -> return keep(b) }
         }
+        if (it.size > maxSize) return null
+        val bytes = syno.open({ syno.originalUrl(ns, it) }, 60_000).inputStream.use { inp -> inp.readBytes() }
+        // ImageDecoder 는 사진의 방향(EXIF)대로 돌려서 줌 (BitmapFactory 는 돌리지 않아 누워 보였음)
+        val b = android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(java.nio.ByteBuffer.wrap(bytes))) { dec, info, _ ->
+            val s = minOf(info.size.width, info.size.height)
+            if (s > min) dec.setTargetSize(maxOf(1, (info.size.width.toLong() * min / s).toInt()), maxOf(1, (info.size.height.toLong() * min / s).toInt()))
+            dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+        return keep(b)
+    }
+    private fun readHead(inp: java.io.InputStream, max: Int): ByteArray {
+        val buf = ByteArray(max); var n = 0
+        while (n < max) { val r = inp.read(buf, n, max - n); if (r < 0) break; n += r }
+        return buf.copyOf(n)
+    }
+    /** 사진 앞부분에 든 작은 그림 (짧은 변 200 이상일 때만), 방향대로 돌려서 */
+    private fun exifThumb(head: ByteArray): Bitmap? = try {
+        val x = android.media.ExifInterface(java.io.ByteArrayInputStream(head))
+        val b = if (x.hasThumbnail()) x.thumbnailBitmap else null
+        if (b == null || minOf(b.width, b.height) < 200) null
+        else upright(b, x.getAttributeInt(android.media.ExifInterface.TAG_ORIENTATION, 1))
+    } catch (e: Exception) { null }
+    /** EXIF 방향 값(1~8) → 시계 방향으로 돌릴 각도와 좌우 뒤집기 (뒤집기를 먼저) */
+    fun turnOf(orientation: Int): Pair<Int, Boolean> = when (orientation) {
+        2 -> 0 to true; 3 -> 180 to false; 4 -> 180 to true; 5 -> 270 to true; 6 -> 90 to false; 7 -> 90 to true; 8 -> 270 to false; else -> 0 to false
+    }
+    private fun upright(b: Bitmap, orientation: Int): Bitmap {
+        val (deg, flip) = turnOf(orientation)
+        if (deg == 0 && !flip) return b
+        val m = android.graphics.Matrix().apply { if (flip) postScale(-1f, 1f); postRotate(deg.toFloat()) }
+        return Bitmap.createBitmap(b, 0, 0, b.width, b.height, m, true)
     }
 
     /** 캐시가 정한 크기를 넘으면 오래 안 본 것부터 지움 */
@@ -224,7 +274,7 @@ object Thumbs {
         val ctx = iv.context.applicationContext
         vid.execute {
             if (iv.tag != key) return@execute
-            val b = try { videoFrame(ctx, ns, it, 320) } catch (e: Throwable) { android.util.Log.w("Myphoto", "동영상 장면을 뜨지 못함: ${it.name}", e); null }
+            val b = fromPhone(ctx, it, "sm")?.also { x -> mem.put(key, x) } ?: try { videoFrame(ctx, ns, it, 320) } catch (e: Throwable) { android.util.Log.w("Myphoto", "동영상 장면을 뜨지 못함: ${it.name}", e); null }
             main.post { if (iv.tag == key) { if (b != null) iv.setImageBitmap(b); onDone(b) } }
         }
     }

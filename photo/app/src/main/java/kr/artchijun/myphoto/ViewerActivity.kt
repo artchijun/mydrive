@@ -57,6 +57,7 @@ class ViewerActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var ph: Photos
     private val bg = Executors.newFixedThreadPool(3)
+    private val ahead = Executors.newSingleThreadExecutor()   // 이웃 사진 미리 받기
     private var index = 0
     @Volatile private var seq = 0
     private var stream: VideoStream? = null
@@ -105,7 +106,7 @@ class ViewerActivity : Activity() {
     }
 
     override fun onSaveInstanceState(out: Bundle) { super.onSaveInstanceState(out); out.putInt("index", index) }
-    override fun onDestroy() { super.onDestroy(); stream?.close(); stream = null; bg.shutdownNow() }
+    override fun onDestroy() { super.onDestroy(); stream?.close(); stream = null; bg.shutdownNow(); ahead.shutdownNow() }
 
     private val cur get() = items[index]
 
@@ -133,21 +134,36 @@ class ViewerActivity : Activity() {
         if (it.local != null) { showLocal(it, my); return }
         val zv = ZoomView(this, { d -> turn(d) }, { toggleBars() }, { loadOriginal(it, my) })
         stage.addView(zv, FrameLayout.LayoutParams(-1, -1))
-        Thumbs.cached("${ViewerActivity.ns}|unit|${it.cacheKey}|sm")?.let { zv.set(BitmapDrawable(resources, it), it.width, it.height, true) }
+        Thumbs.anyCached(ViewerActivity.ns, it)?.let { zv.set(BitmapDrawable(resources, it), it.width, it.height, true) }
         spin.visibility = View.VISIBLE
         bg.execute {
-            val b = try { Thumbs.get(this, ViewerActivity.ns, it.unitId, it.cacheKey, "xl") } catch (e: Exception) { null }
+            if (my != seq) return@execute   // 기다리는 사이에 이미 다른 사진으로 넘어감
+            // 같은 파일이 휴대폰에 있으면 그것을 바로, 없으면 서버의 큰 썸네일 (아직 못 만든 것은 묻지 않고 원본으로)
+            val b = fromPhone(it, 2048) ?: if (it.noServerThumb) null else try { Thumbs.get(this, ViewerActivity.ns, it.unitId, it.cacheKey, "xl") } catch (e: Exception) { null }
             runOnUiThread {
                 if (my != seq) return@runOnUiThread
                 spin.visibility = View.GONE
                 if (b != null) zv.set(BitmapDrawable(resources, b), b.width, b.height, true)
                 else loadOriginal(it, my, failToast = true)   // 시놀로지가 아직 썸네일을 못 만든 사진: 원본으로 보여 줌
             }
-            // 이웃 사진 미리 받기
-            for (k in intArrayOf(index + 1, index - 1)) items.getOrNull(k)?.takeIf { !it.video }?.let { n ->
-                try { Thumbs.get(this, ViewerActivity.ns, n.unitId, n.cacheKey, "xl") } catch (_: Exception) {}
-            }
+            // 이웃 사진 미리 받기 — 따로 한 줄로: 지금 보는 사진이 미리 받기를 기다리지 않게
+            if (my == seq && !isDestroyed) try { ahead.execute {
+                for (k in intArrayOf(index + 1, index - 1)) items.getOrNull(k)?.takeIf { n -> my == seq && !n.video && n.local == null && !n.noServerThumb && Library.phoneSame(n) == null }?.let { n ->
+                    try { Thumbs.get(this, ViewerActivity.ns, n.unitId, n.cacheKey, "xl") } catch (_: Exception) {}
+                }
+            } } catch (_: java.util.concurrent.RejectedExecutionException) {}
         }
+    }
+
+    /** 일하는 스레드에서: 휴대폰에 있는 똑같은 파일을 열어 줄인 그림 (방향도 바르게). 없거나 못 열면 null */
+    private fun fromPhone(it: Item, max: Int): Bitmap? = Library.phoneSame(it)?.let { p ->
+        try {
+            android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver, p.uri)) { dec, info, _ ->
+                val s = maxOf(info.size.width, info.size.height)
+                if (s > max) dec.setTargetSize(maxOf(1, info.size.width * max / s), maxOf(1, info.size.height * max / s))
+                dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+            }
+        } catch (e: Exception) { null }
     }
 
     /** 휴대폰에만 있는 사진: 휴대폰의 파일을 바로 보여 줌 */
@@ -177,8 +193,8 @@ class ViewerActivity : Activity() {
         if (it.size > 60L * 1024 * 1024) { if (failToast) Toast.makeText(this, "사진을 불러오지 못했습니다", Toast.LENGTH_SHORT).show(); return }
         spin.visibility = View.VISIBLE
         bg.execute {
-            val f = try { fetchOriginal(it) } catch (e: Exception) { null }
-            val b = f?.let { decodeLimited(it) }
+            if (my != seq) return@execute
+            val b = fromPhone(it, 4096) ?: try { decodeLimited(fetchOriginal(it)) } catch (e: Exception) { null }
             runOnUiThread {
                 if (my != seq) return@runOnUiThread
                 spin.visibility = View.GONE

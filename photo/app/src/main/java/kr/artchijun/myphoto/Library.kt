@@ -331,6 +331,8 @@ object Library {
         return phBySize[it.size]?.any { p -> sameMoment(p.srvTime, it.time) } == true
     }
     val phoneLoaded get() = phone != null
+    /** 휴대폰에 있는 똑같은 파일 (이름·크기가 모두 같은 것만) — 서버에서 받지 않고 바로 보여 주기용 */
+    fun phoneSame(it: Item): Phone? = if (phone == null || it.size <= 0) null else synchronized(this) { phByNameSize[it.name.lowercase() + "|" + it.size] }
 
     /** 서버의 이 사진과 같은 휴대폰 파일들 (이름·크기가 같거나, 크기가 같고 찍은 때가 같은 것) — 지울 때 함께 지우기용 */
     fun phoneCopies(it: Item): List<Phone> {
