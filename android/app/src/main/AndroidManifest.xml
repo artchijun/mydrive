@@ -45,6 +45,16 @@
             <!-- 앱 아이콘 길게 누르기: PC 에서 이 휴대폰 열기 -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <!-- 다른 앱의 '파일 첨부': 기본 파일 선택창의 메뉴에 Mydrive 로 나타남 -->
+        <activity android:name=".PickActivity" android:exported="true" android:label="Mydrive"
+            android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.GET_CONTENT" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.OPENABLE" />
+                <data android:mimeType="*/*" />
+            </intent-filter>
+        </activity>
         <activity android:name=".ViewerActivity" android:exported="false" android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" />
         <activity android:name=".SettingsActivity" android:exported="false" />
         <activity android:name=".CloudConnectActivity" android:exported="false" android:theme="@android:style/Theme.Translucent.NoTitleBar" />

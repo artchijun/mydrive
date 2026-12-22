@@ -89,6 +89,16 @@ object Lib {
         return out.sortedByDescending { it.mtimeMs }.take(limit)
     }
 
+    /** 고르기 화면의 '최근': 종류를 가리지 않고 새것부터 */
+    fun recent(ctx: Context, root: String, limit: Int = 300, ok: (String) -> Boolean): List<Item> {
+        val out = ArrayList<Item>()
+        query(ctx, root) { p, sz, m, _ ->
+            val n = p.substringAfterLast('/')
+            if (ok(n)) out += Item(n, false, sz, m, p.substring(root.length + 1))
+        }
+        return out.sortedByDescending { it.mtimeMs }.take(limit)
+    }
+
     /** 그 종류를 담고 있는 폴더들 (최근에 바뀐 폴더부터). Item: path = 폴더(볼륨 기준), count = 파일 수,
      *  size = 합계, mtimeMs = 가장 새 파일, extra = 가장 새 파일 경로 (미리보기; 앞에 '!' 면 갤러리 숨김) */
     fun folders(ctx: Context, root: String, key: String, rootTitle: String): List<Item> {
