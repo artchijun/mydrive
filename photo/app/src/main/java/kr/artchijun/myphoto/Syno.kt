@@ -48,6 +48,8 @@ class Syno(ctx: Context) {
     private val deviceName = "Myphoto (" + (android.os.Build.MODEL ?: "Android") + ")"
 
     companion object {
+        // 서버 연결을 16개까지 살려 두고 다시 씀 (기본 5개 — 썸네일을 함께 받을 때 나머지는 매번 새로 연결하느라 느렸음). 첫 연결 전에 정해야 함
+        init { System.setProperty("http.maxConnections", "16") }
         @Volatile private var base: String? = null
         @Volatile private var baseAt = 0L
         @Volatile private var lastGood: String? = null

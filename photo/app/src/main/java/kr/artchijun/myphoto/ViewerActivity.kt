@@ -57,7 +57,7 @@ class ViewerActivity : Activity() {
     private lateinit var ui: Ui
     private lateinit var ph: Photos
     private val bg = Executors.newFixedThreadPool(3)
-    private val ahead = Executors.newSingleThreadExecutor()   // 이웃 사진 미리 받기
+    private val ahead = Executors.newFixedThreadPool(4)   // 이웃 사진 미리 받기
     private var index = 0
     @Volatile private var seq = 0
     private var stream: VideoStream? = null
@@ -146,12 +146,14 @@ class ViewerActivity : Activity() {
                 if (b != null) zv.set(BitmapDrawable(resources, b), b.width, b.height, true)
                 else loadOriginal(it, my, failToast = true)   // 시놀로지가 아직 썸네일을 못 만든 사진: 원본으로 보여 줌
             }
-            // 이웃 사진 미리 받기 — 따로 한 줄로: 지금 보는 사진이 미리 받기를 기다리지 않게
-            if (my == seq && !isDestroyed) try { ahead.execute {
-                for (k in intArrayOf(index + 1, index - 1)) items.getOrNull(k)?.takeIf { n -> my == seq && !n.video && n.local == null && !n.noServerThumb && Library.phoneSame(n) == null }?.let { n ->
-                    try { Thumbs.get(this, ViewerActivity.ns, n.unitId, n.cacheKey, "xl") } catch (_: Exception) {}
-                }
-            } } catch (_: java.util.concurrent.RejectedExecutionException) {}
+            // 이웃 사진 5장(뒤 3 · 앞 2)을 따로 함께 미리 받기 — 지금 보는 사진이 미리 받기를 기다리지 않게, 이미 넘어갔으면 건너뜀
+            val at = items.indexOf(it)
+            if (my == seq && !isDestroyed) for (k in intArrayOf(at + 1, at - 1, at + 2, at + 3, at - 2)) {
+                val n = items.getOrNull(k)?.takeIf { n -> !n.video && n.local == null && !n.noServerThumb && Library.phoneSame(n) == null } ?: continue
+                try { ahead.execute {
+                    if (Math.abs(index - k) <= 3) try { Thumbs.get(this, ViewerActivity.ns, n.unitId, n.cacheKey, "xl") } catch (_: Exception) {}
+                } } catch (_: java.util.concurrent.RejectedExecutionException) { break }
+            }
         }
     }
 

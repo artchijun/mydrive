@@ -27,7 +27,7 @@ object Thumbs {
     }).apply { allowCoreThreadTimeOut(true) }
     // 휴대폰 안(캐시·안드로이드 썸네일)은 빠른 일꾼, NAS 에서 받는 것은 따로 많이 — 받는 것을 기다리느라 캐시에 있는 것까지 늦어지지 않게
     private val pool = lifo(3)
-    private val net = lifo(10)
+    private val net = lifo(16)
     /** 작은 썸네일은 RGB_565 로 (메모리 절반 → 더 많이 기억) */
     private val small = BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.RGB_565 }
     private fun decode(path: String, size: String) = if (size == "sm") BitmapFactory.decodeFile(path, small) else BitmapFactory.decodeFile(path)
@@ -97,7 +97,7 @@ object Thumbs {
         mem.get(key)?.let { return it }
         val f = File(disk(ctx), "${type}_${cacheKey}_$size.jpg".replace('/', '_'))
         if (f.length() > 0) decode(f.path, size)?.let { f.setLastModified(System.currentTimeMillis()); if (size != "xl") mem.put(key, it); return it }
-        val tmp = File(f.path + ".part")
+        val tmp = File(f.path + ".part${Thread.currentThread().id}")   // 같은 것을 둘이 함께 받아도 섞이지 않게
         Syno(ctx).thumbStream(ns, unitId, cacheKey, size, type).use { inp -> tmp.outputStream().use { inp.copyTo(it, 64 * 1024) } }
         if (!tmp.renameTo(f)) { tmp.delete(); return null }
         trim(f.length())
