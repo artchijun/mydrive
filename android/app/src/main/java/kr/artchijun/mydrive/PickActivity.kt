@@ -292,6 +292,7 @@ class PickActivity : Activity() {
         if (gone != null) { toast("파일이 없습니다: ${gone.name}"); return }
         val uris = files.map { FilesProvider.uriFor(this, it) }
         val i = Intent().addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        if (intent.action == Intent.ACTION_OPEN_DOCUMENT) i.addFlags(Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION)   // 부른 앱이 권한을 계속 쥐려 할 때
         i.clipData = ClipData(files[0].name, files.map { FilesProvider.mimeOf(it.name) }.distinct().toTypedArray(), ClipData.Item(uris[0]))
             .apply { uris.drop(1).forEach { addItem(ClipData.Item(it)) } }
         if (uris.size == 1) i.setDataAndType(uris[0], FilesProvider.mimeOf(files[0].name))
