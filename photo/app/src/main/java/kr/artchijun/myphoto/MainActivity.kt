@@ -63,6 +63,7 @@ class MainActivity : Activity() {
             selCount.apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(8) } },
             ui.iconBtn(Glyph("selectall", ui.text), "모두 고르기") { grid()?.selectAll() },
             ui.iconBtn(Glyph("heart", ui.text), "즐겨찾기") { favSelected() },
+            ui.iconBtn(Glyph("download", ui.text), "휴대폰에 저장") { saveSelected() },
             ui.iconBtn(Glyph("trash", ui.text), "지우기") { deleteSelected() },
         ).apply { setBackgroundColor(ui.select); setPadding(ui.dp(4), ui.dp(4), ui.dp(4), ui.dp(4)); minimumHeight = ui.dp(56); visibility = View.GONE }
         content = FrameLayout(this).apply { setBackgroundColor(ui.bg) }
@@ -74,7 +75,7 @@ class MainActivity : Activity() {
                 setOnClickListener { select(i) }
             })
         }
-        val root = ui.col(FrameLayout(this).apply { addView(topBar); addView(selBar, FrameLayout.LayoutParams(-1, -1)) }, content.apply { layoutParams = ui.lp(h = 0, weight = 1f) }, tabBar)
+        val root = ui.col(FrameLayout(this).apply { addView(topBar); addView(selBar, FrameLayout.LayoutParams(-1, -1)) }, content.apply { layoutParams = ui.lp(h = 0, weight = 1f) }, savePanel(), tabBar)
         ui.insets(root)
         setContentView(root)
         select(0)
@@ -83,8 +84,11 @@ class MainActivity : Activity() {
    // 하루 두 번까지 새 판 확인 → 있으면 앱 안에서 받아 설치
     }
 
+    override fun onPause() { super.onPause(); if (::saveCard.isInitialized) saveCard.removeCallbacks(saveTick) }
     override fun onResume() {
         super.onResume()
+        if (!::saveCard.isInitialized) return   // 로그인 화면으로 넘어가는 중
+        saveTick.run()
         // 뷰어에서 지우거나 즐겨찾기를 바꾼 것 반영
         val g = grid() ?: return
         if (ViewerActivity.removed.isNotEmpty()) { g.removeItems(ViewerActivity.removed.toSet()); ViewerActivity.removed.clear() }
@@ -548,6 +552,51 @@ class MainActivity : Activity() {
     }
 
     // ---------- 고른 사진 ----------
+    // ---------- 고른 사진을 휴대폰에 저장 (여러 장 함께) ----------
+    private lateinit var saveCard: LinearLayout
+    private lateinit var saveText: TextView
+    private lateinit var saveBar: android.widget.ProgressBar
+    /** 저장하는 동안 아래 탭 위에 뜨는 줄: 몇 장째 · 받은 양 · 진행 막대 · 멈추기 */
+    private fun savePanel(): View {
+        saveText = ui.label("", 13.5f, ui.text)
+        saveBar = android.widget.ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
+        saveCard = ui.row(
+            ImageView(this).apply { setImageDrawable(Glyph("download", ui.accent)); layoutParams = LinearLayout.LayoutParams(ui.dp(22), ui.dp(22)) },
+            ui.col(saveText, saveBar).apply { layoutParams = ui.lp(0, weight = 1f).apply { leftMargin = ui.dp(12) } },
+            ui.iconBtn(Glyph("close", ui.sub), "저장 멈추기") { Saver.stop() },
+        ).apply { setBackgroundColor(ui.panel2); setPadding(ui.dp(16), ui.dp(4), ui.dp(4), ui.dp(4)); visibility = View.GONE }
+        return saveCard
+    }
+    private val saveTick = object : Runnable { override fun run() {
+        val s = Saver.state
+        if (s == null) { saveCard.visibility = View.GONE; return }
+        if (s.finished) {
+            saveCard.visibility = View.GONE; Saver.clear()
+            Toast.makeText(this@MainActivity, s.summary() + (if (s.done.get() > 0) "\n갤러리의 Myphoto 앨범에 있습니다" else ""), Toast.LENGTH_LONG).show()
+            stacks.forEach { st -> st.forEach { (_, v) -> ((v as? PhotoView) ?: (v as? GridPage)?.grid)?.phoneChanged(null) } }
+            return
+        }
+        saveCard.visibility = View.VISIBLE
+        saveText.text = if (s.stopped) "멈추는 중…" else "휴대폰에 저장 ${s.handled}/${s.total}  ·  ${Fmt.size(s.got.get())} / ${Fmt.size(s.bytes)}"
+        saveBar.progress = if (s.bytes > 0) (s.got.get() * 1000 / s.bytes).toInt() else 0
+        saveCard.postDelayed(this, 400)
+    } }
+    private fun saveSelected() {
+        val g = grid() ?: return
+        val sel = g.selectedItems().filter { it.local == null }
+        if (sel.isEmpty()) { Toast.makeText(this, "고른 것은 모두 이미 휴대폰에 있습니다", Toast.LENGTH_SHORT).show(); return }
+        val need = sel.sumOf { if (Library.phoneSame(it) != null) 0 else it.size }
+        val free = android.os.Environment.getExternalStorageDirectory().usableSpace
+        if (need > free - 200L * 1024 * 1024) { Toast.makeText(this, "휴대폰 공간이 모자랍니다 (필요 ${Fmt.size(need)} · 남음 ${Fmt.size(free)})", Toast.LENGTH_LONG).show(); return }
+        fun go() {
+            if (!Saver.start(this, ns, sel)) { Toast.makeText(this, "이미 저장하는 중입니다 — 끝난 뒤 다시 눌러 주세요", Toast.LENGTH_SHORT).show(); return }
+            g.clearSelection(); saveCard.removeCallbacks(saveTick); saveTick.run()
+        }
+        if (need < 500L * 1024 * 1024) { go(); return }
+        AlertDialog.Builder(this).setTitle("${sel.size}장을 휴대폰에 저장할까요?").setMessage("받을 양이 ${Fmt.size(need)}입니다. 와이파이에 연결돼 있는지 확인해 주세요.")
+            .setPositiveButton("저장") { _, _ -> go() }.setNegativeButton("그만", null).show()
+    }
+
     private fun favSelected() {
         val g = grid() ?: return
         val sel = g.selectedItems().filter { it.local == null }
