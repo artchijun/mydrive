@@ -21,6 +21,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
+import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -34,7 +35,7 @@ import java.io.File
 import java.util.concurrent.Executors
 
 /**
- * 사진 보기: 옆으로 넘기기, 두 손가락 확대, 두 번 눌러 확대. 먼저 큰 썸네일(1280)을 바로 보이고,
+ * 사진 보기: 옆으로 넘기기 (손가락을 따라 밀리고 옆 사진이 이어져 들어옴: Flip), 길게 눌러 메뉴 (사진 복사 …), 두 손가락 확대, 두 번 눌러 확대. 먼저 큰 썸네일(1280)을 바로 보이고,
  * 확대하면 원본을 받아 바꿔 끼움. 동영상은 받으면서 바로 재생 (VideoStream: 휴대폰 안 중계기 — 재생기가 찾는 곳을
  * 먼저 받아 주고 뒤에서 끝까지 받아 캐시에 둠). 받아 둔 것은 바로 재생. 아주 큰 동영상(1.5GB 넘음)은 NAS 에서 그대로.
  * 아래 단추: 정보 · 즐겨찾기 · 휴대폰에 저장 · 공유 · 지우기
@@ -61,7 +62,10 @@ class ViewerActivity : Activity() {
     private var index = 0
     @Volatile private var seq = 0
     private var stream: VideoStream? = null
-    private lateinit var stage: FrameLayout
+    private lateinit var stage: Flip
+    private lateinit var page: FrameLayout          // 지금 보는 사진·동영상이 들어 있는 장
+    private var zoom: ZoomView? = null
+    private var mediaBar: MediaController? = null
     private lateinit var topBar: LinearLayout
     private lateinit var bottomBar: LinearLayout
     private lateinit var title: TextView
@@ -92,7 +96,14 @@ class ViewerActivity : Activity() {
             slot(ui.iconBtn(Glyph("trash", w), "지우기") { delete() }),
         ).apply { setBackgroundColor(0x99000000.toInt()) }
         spin = ProgressBar(this).apply { visibility = View.GONE }
-        stage = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        stage = Flip(this).apply {
+            setBackgroundColor(Color.BLACK)
+            canDrag = { zoom?.atBase ?: true }
+            side = { d -> sidePage(d) }
+            onStart = { mediaBar?.hide() }
+            onTurn = { d, v -> if (!isDestroyed) { index += d; show(((v as? ViewGroup)?.getChildAt(0) as? ImageView)?.drawable as? BitmapDrawable) } }
+            onEdge = { d -> Toast.makeText(this@ViewerActivity, if (d < 0) "첫 사진" else "마지막 사진", Toast.LENGTH_SHORT).show() }
+        }
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
             addView(stage)
@@ -116,25 +127,45 @@ class ViewerActivity : Activity() {
         topBar.visibility = v; bottomBar.visibility = v
     }
 
-    private fun turn(d: Int) {
-        val n = index + d
-        if (n < 0 || n >= items.size) { Toast.makeText(this, if (d < 0) "첫 사진" else "마지막 사진", Toast.LENGTH_SHORT).show(); return }
-        index = n; show()
+    override fun dispatchTouchEvent(e: MotionEvent): Boolean { Sheet.track(e); return super.dispatchTouchEvent(e) }
+
+    /** 넘길 때 옆에서 이어져 들어오는 장 (d: -1 앞, 1 뒤). 가진 그림을 바로 보이고, 큰 그림이 준비되면 바꿔 끼움. 없으면 null */
+    private fun sidePage(d: Int): View? {
+        val it = items.getOrNull(index + d) ?: return null
+        val iv = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+        val box = FrameLayout(this).apply { setBackgroundColor(Color.BLACK); addView(iv, FrameLayout.LayoutParams(-1, -1)) }
+        if (it.video) box.addView(ImageView(this).apply { setImageDrawable(Glyph("play", Color.WHITE)); alpha = 0.85f }, FrameLayout.LayoutParams(ui.dp(56), ui.dp(56), Gravity.CENTER))
+        val ns = ViewerActivity.ns
+        val small = if (it.video && it.noServerThumb) Thumbs.cached("$ns|vframe|${it.id}_${it.size}|sm") else Thumbs.anyCached(ns, it)
+        small?.let { b -> iv.setImageDrawable(BitmapDrawable(resources, b)) }
+        try { ahead.execute {
+            if (stage.isSide(box)) {
+                val b = when {
+                    it.video -> null
+                    it.local != null -> decodeUri(Uri.parse(it.local), 2048)
+                    else -> fromPhone(it, 2048) ?: if (it.noServerThumb) null else try { Thumbs.get(this, ns, it.unitId, it.cacheKey, "xl") } catch (_: Exception) { null }
+                }
+                if (b != null) runOnUiThread { iv.setImageDrawable(BitmapDrawable(resources, b)) }
+            }
+        } } catch (_: java.util.concurrent.RejectedExecutionException) {}
+        return box
     }
 
-    private fun show() {
+    /** 지금 차례의 사진을 보임. ready: 넘기면서 이미 보이던 그림 (깜빡이지 않게 그대로 이어서 보임) */
+    private fun show(ready: BitmapDrawable? = null) {
         val my = ++seq
         val it = cur
         title.text = it.name
         sub.text = PhotoGrid.stamp(it.time) + "  ·  " + Fmt.size(it.size) + "  ·  ${index + 1}/${items.size}" + (if (it.local != null) "  ·  휴대폰에만 (백업 안 됨)" else "")
         heart.setImageDrawable(Glyph(if (it.fav) "heartOn" else "heart", Color.WHITE))
-        stage.removeAllViews()
+        page = FrameLayout(this); stage.setPage(page); zoom = null; mediaBar = null
         stream?.let { s -> bg.execute { s.close() } }; stream = null
         if (it.video) { playVideo(it); return }
-        if (it.local != null) { showLocal(it, my); return }
-        val zv = ZoomView(this, { d -> turn(d) }, { toggleBars() }, { loadOriginal(it, my) })
-        stage.addView(zv, FrameLayout.LayoutParams(-1, -1))
-        Thumbs.anyCached(ViewerActivity.ns, it)?.let { zv.set(BitmapDrawable(resources, it), it.width, it.height, true) }
+        if (it.local != null) { showLocal(it, my, ready); return }
+        val zv = ZoomView(this, { toggleBars() }, { holdMenu() }, { loadOriginal(it, my) }); zoom = zv
+        page.addView(zv, FrameLayout.LayoutParams(-1, -1))
+        if (ready != null) zv.set(ready, ready.bitmap.width, ready.bitmap.height, true)
+        else Thumbs.anyCached(ViewerActivity.ns, it)?.let { zv.set(BitmapDrawable(resources, it), it.width, it.height, true) }
         spin.visibility = View.VISIBLE
         bg.execute {
             if (my != seq) return@execute   // 기다리는 사이에 이미 다른 사진으로 넘어감
@@ -158,29 +189,23 @@ class ViewerActivity : Activity() {
     }
 
     /** 일하는 스레드에서: 휴대폰에 있는 똑같은 파일을 열어 줄인 그림 (방향도 바르게). 없거나 못 열면 null */
-    private fun fromPhone(it: Item, max: Int): Bitmap? = Library.phoneSame(it)?.let { p ->
-        try {
-            android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver, p.uri)) { dec, info, _ ->
-                val s = maxOf(info.size.width, info.size.height)
-                if (s > max) dec.setTargetSize(maxOf(1, info.size.width * max / s), maxOf(1, info.size.height * max / s))
-                dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-            }
-        } catch (e: Exception) { null }
-    }
+    private fun fromPhone(it: Item, max: Int): Bitmap? = Library.phoneSame(it)?.let { p -> decodeUri(p.uri, max) }
+    private fun decodeUri(uri: Uri, max: Int): Bitmap? = try {
+        android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver, uri)) { dec, info, _ ->
+            val s = maxOf(info.size.width, info.size.height)
+            if (s > max) dec.setTargetSize(maxOf(1, info.size.width * max / s), maxOf(1, info.size.height * max / s))
+            dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
+        }
+    } catch (e: Exception) { null }
 
     /** 휴대폰에만 있는 사진: 휴대폰의 파일을 바로 보여 줌 */
-    private fun showLocal(it: Item, my: Int) {
-        val zv = ZoomView(this, { d -> turn(d) }, { toggleBars() }, {})
-        stage.addView(zv, FrameLayout.LayoutParams(-1, -1))
+    private fun showLocal(it: Item, my: Int, ready: BitmapDrawable?) {
+        val zv = ZoomView(this, { toggleBars() }, { holdMenu() }, {}); zoom = zv
+        page.addView(zv, FrameLayout.LayoutParams(-1, -1))
+        if (ready != null) zv.set(ready, ready.bitmap.width, ready.bitmap.height, true)
         spin.visibility = View.VISIBLE
         bg.execute {
-            val b = try {
-                android.graphics.ImageDecoder.decodeBitmap(android.graphics.ImageDecoder.createSource(contentResolver, Uri.parse(it.local))) { dec, info, _ ->
-                    val max = 4096; val s = maxOf(info.size.width, info.size.height)
-                    if (s > max) dec.setTargetSize(info.size.width * max / s, info.size.height * max / s)
-                    dec.allocator = android.graphics.ImageDecoder.ALLOCATOR_SOFTWARE
-                }
-            } catch (e: Exception) { null }
+            val b = decodeUri(Uri.parse(it.local), 4096)
             runOnUiThread {
                 if (my != seq) return@runOnUiThread
                 spin.visibility = View.GONE
@@ -200,7 +225,7 @@ class ViewerActivity : Activity() {
             runOnUiThread {
                 if (my != seq) return@runOnUiThread
                 spin.visibility = View.GONE
-                val zv = stage.getChildAt(0) as? ZoomView ?: return@runOnUiThread
+                val zv = zoom ?: return@runOnUiThread
                 if (b != null) zv.set(BitmapDrawable(resources, b), b.width, b.height, false)
                 else if (failToast) Toast.makeText(this, "사진을 불러오지 못했습니다", Toast.LENGTH_SHORT).show()
             }
@@ -224,11 +249,11 @@ class ViewerActivity : Activity() {
     private fun playVideo(it: Item) {
         val my = seq
         val vv = VideoView(this)
-        val mc = MediaController(this); mc.setAnchorView(vv); vv.setMediaController(mc)
-        stage.addView(vv, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        val mc = MediaController(this); mc.setAnchorView(vv); vv.setMediaController(mc); mediaBar = mc
+        page.addView(vv, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
         // 재생이 시작될 때까지 보이는 그림: 시놀로지 썸네일 또는 직접 뜬 장면
         val poster = ImageView(this).apply { scaleType = ImageView.ScaleType.FIT_CENTER; setBackgroundColor(Color.BLACK) }
-        stage.addView(poster, FrameLayout.LayoutParams(-1, -1))
+        page.addView(poster, FrameLayout.LayoutParams(-1, -1))
         val ns = ViewerActivity.ns
         (if (it.noServerThumb) Thumbs.cached("$ns|vframe|${it.id}_${it.size}|sm") else Thumbs.cached("$ns|unit|${it.cacheKey}|sm"))?.let { b -> poster.setImageBitmap(b) }
         if (it.local == null) bg.execute {
@@ -240,7 +265,7 @@ class ViewerActivity : Activity() {
         val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply { max = 1000 }
         val note = ui.label("", 13f, Color.WHITE).apply { gravity = Gravity.CENTER; setShadowLayer(4f, 0f, 1f, Color.BLACK) }
         val box = ui.col(note, bar).apply { setPadding(ui.dp(40), 0, ui.dp(40), 0); visibility = View.GONE }
-        stage.addView(box, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
+        page.addView(box, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         spin.visibility = View.VISIBLE
 
         fun start(uri: Uri) {
@@ -293,15 +318,57 @@ class ViewerActivity : Activity() {
                 }
             }
         }
-        // 옆으로 밀어 넘기기
+        // 한 번 누르면 재생 막대, 길게 누르면 메뉴 (옆으로 넘기기는 바탕 층 Flip 이 맡음)
         val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-                if (e1 != null && Math.abs(vx) > Math.abs(vy) * 1.5f && Math.abs(e2.x - e1.x) > stage.width / 6) { turn(if (vx < 0) 1 else -1); return true }
-                return false
-            }
+            override fun onDown(e: MotionEvent) = true
+            override fun onSingleTapUp(e: MotionEvent): Boolean { if (mc.isShowing) mc.hide() else mc.show(); return true }
+            override fun onLongPress(e: MotionEvent) = holdMenu()
         })
-        val touch = View.OnTouchListener { _, e -> if (!gd.onTouchEvent(e) && e.action == MotionEvent.ACTION_UP) { if (mc.isShowing) mc.hide() else mc.show() }; true }
+        val touch = View.OnTouchListener { _, e -> gd.onTouchEvent(e); true }
         vv.setOnTouchListener(touch); poster.setOnTouchListener(touch)
+    }
+
+    // ---------- 길게 누르기 ----------
+    private fun holdMenu() {
+        val it = cur
+        stage.hold(); stage.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+        val list = ArrayList<Sheet.Item>()
+        if (!it.video) list += Sheet.Item("사진 복사", "다른 앱에 붙여 넣을 수 있게 복사합니다", "copy") { copy(it) }
+        list += Sheet.Item("공유", "다른 앱으로 바로 보냅니다", "share") { share() }
+        if (it.local == null) list += Sheet.Item("휴대폰에 저장", "원본을 휴대폰에 받아 둡니다", "download") { save() }
+        list += Sheet.Item("정보", "찍은 때 · 폴더 · 장소", "info") { info() }
+        Sheet.menu(this, ui, null, listOf(Sheet.Section(null, list)))
+    }
+
+    /** 사진을 클립보드에. 앱 캐시에 따로 둔 사본을 건네므로 원본 캐시를 비워도 붙여넣기가 됨 */
+    private fun copy(it: Item) {
+        val here = it.local != null || Thumbs.origReady(this, it) != null || Library.phoneSame(it) != null
+        if (!here) Toast.makeText(this, "받는 중…", Toast.LENGTH_SHORT).show()
+        bg.execute {
+            val uri = try { FilesProvider.uriFor(this, clipFile(it)) } catch (e: Exception) { null }
+            runOnUiThread {
+                val err = if (uri == null) "사진을 받지 못해 복사하지 못했습니다" else try {
+                    getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newUri(contentResolver, it.name, uri)); null
+                } catch (e: Exception) { "복사하지 못했습니다" }
+                Toast.makeText(this, err ?: "사진을 복사했습니다", Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    /** 복사용 사본: JPG·PNG·GIF·WEBP 는 원본 그대로, 그 밖(HEIC 등)은 어디에나 붙도록 JPG 로. 최근 5장만 남김 */
+    private fun clipFile(it: Item): File {
+        val dir = File(cacheDir, "clip").apply { mkdirs() }
+        dir.listFiles()?.sortedByDescending { f -> f.lastModified() }?.drop(4)?.forEach { f -> f.deleteRecursively() }
+        val sub = File(dir, System.currentTimeMillis().toString()).apply { mkdirs() }   // 이름이 같은 사진끼리 덮어쓰지 않게
+        val local = if (it.local != null) Uri.parse(it.local) else Library.phoneSame(it)?.uri
+        val asIs = pastable(it.name)
+        val out = File(sub, if (asIs) it.name else it.name.substringBeforeLast('.') + ".jpg")
+        val src = if (local == null) fetchOriginal(it) else null
+        if (asIs) (if (src != null) src.inputStream() else contentResolver.openInputStream(local!!)!!).use { i -> out.outputStream().use { o -> i.copyTo(o) } }
+        else {
+            val b = (if (src != null) decodeLimited(src) else decodeUri(local!!, 4096)) ?: throw java.io.IOException("열지 못함")
+            out.outputStream().use { o -> b.compress(Bitmap.CompressFormat.JPEG, 93, o) }
+        }
+        return out
     }
 
     // ---------- 단추 ----------
@@ -414,14 +481,19 @@ class ViewerActivity : Activity() {
     }
 }
 
-/** 확대·이동되는 그림 칸. 원래 크기일 때 옆으로 밀면 이전·다음. 크게 확대하면 onDeep (원본 받기) */
-class ZoomView(ctx: Context, private val turn: (Int) -> Unit, private val tap: () -> Unit, private val onDeep: () -> Unit) : ImageView(ctx) {
+/** 다른 앱에 원본 그대로 붙여 넣어도 되는 그림 종류인지 */
+internal fun pastable(name: String) = name.substringAfterLast('.', "").lowercase() in setOf("jpg", "jpeg", "png", "gif", "webp")
+
+/** 확대·이동되는 그림 칸. 원래 크기일 때 옆으로 넘기는 것은 바깥의 Flip 이 맡음. 길게 누르면 hold, 크게 확대하면 onDeep (원본 받기) */
+class ZoomView(ctx: Context, private val tap: () -> Unit, private val hold: () -> Unit, private val onDeep: () -> Unit) : ImageView(ctx) {
     private val m = Matrix()
     private var base = 1f
     private var cur = 1f
     private var dw = 0; private var dh = 0
     private var deepAsked = false
     private var preview = true
+    /** 확대하지 않은 상태 (옆으로 밀면 넘겨도 됨) */
+    val atBase get() = cur <= base * 1.02f
 
     init { scaleType = ScaleType.MATRIX; setBackgroundColor(Color.BLACK) }
 
@@ -433,7 +505,7 @@ class ZoomView(ctx: Context, private val turn: (Int) -> Unit, private val tap: (
         if (keep) {   // 같은 화면 비율로 이어서
             val k = oldDw.toFloat() / w
             m.preScale(k, k); cur *= k; base = minOf(width.toFloat() / dw, height.toFloat() / dh); imageMatrix = m
-        } else post { fit() }
+        } else fit()   // 바로 맞춤 (한 박자 늦으면 넘길 때 깜빡임). 아직 크기가 없으면 onSizeChanged 에서
     }
 
     private fun fit() {
@@ -467,24 +539,11 @@ class ZoomView(ctx: Context, private val turn: (Int) -> Unit, private val tap: (
             if (cur > base * 1.02f) { m.postTranslate(-dx, -dy); clamp() }
             return true
         }
-        override fun onFling(e1: MotionEvent?, e2: MotionEvent, vx: Float, vy: Float): Boolean {
-            if (!turned && cur <= base * 1.02f && e1 != null && Math.abs(vx) > Math.abs(vy) * 1.5f && Math.abs(e2.x - e1.x) > width / 8) { turned = true; turn(if (vx < 0) 1 else -1); return true }
-            return false
-        }
+        override fun onLongPress(e: MotionEvent) { if (!sg.isInProgress) hold() }
     })
 
-    private var downX = 0f; private var downY = 0f; private var multi = false; private var turned = false
-
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { downX = e.x; downY = e.y; multi = false; turned = false }
-            MotionEvent.ACTION_POINTER_DOWN -> multi = true
-        }
         sg.onTouchEvent(e); if (!sg.isInProgress) gd.onTouchEvent(e)
-        if (e.actionMasked == MotionEvent.ACTION_UP && !multi && !turned && cur <= base * 1.02f) {
-            val dx = e.x - downX; val dy = e.y - downY
-            if (Math.abs(dx) > width / 4 && Math.abs(dx) > Math.abs(dy) * 1.5f) { turned = true; turn(if (dx < 0) 1 else -1) }
-        }
         return true
     }
 }
