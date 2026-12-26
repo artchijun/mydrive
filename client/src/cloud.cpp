@@ -437,7 +437,26 @@ struct PH {
     HANDLE h() const { return CfGetWin32HandleFromProtectedHandle(ph); }
 };
 
+static bool SetPin(const std::wstring& abs, bool dir, CF_PIN_STATE st, bool recurse);
+// 온라인 전용 파일이 NAS 에서 빈 파일(0 B)이 된 경우: CfUpdatePlaceholder 는 크기 0 을 '그대로 둠'으로 받아들임 (시험으로 확인).
+//   그래서 옛 크기가 남아 열 때마다 실패하고, 맞출 때마다 같은 수리를 끝없이 되풀이했음 → 0 B 자리표시를 새로 만들어 바꿔 넣음
+static bool SwapToEmpty(const std::wstring& abs, int64_t mtimeNs, const std::string& identity, DWORD before) {
+    size_t cut = abs.find_last_of(L'\\');
+    if (cut == std::wstring::npos) return false;
+    std::wstring dir = abs.substr(0, cut), leaf = L".mydrive-tmp-0-" + std::to_wstring(GetCurrentThreadId()) + L"-" + std::to_wstring(GetTickCount64()), tmp = dir + L"\\" + leaf;
+    if (!CreatePlaceholder(dir, leaf, false, 0, mtimeNs, identity)) return false;
+    if (IsUnpinned(before)) SetPin(tmp, false, CF_PIN_STATE_UNPINNED, false);
+    DWORD now = GetFileAttributesW(abs.c_str());   // 그사이 누가 내용을 받거나 고쳤으면 덮지 않음
+    if (now != INVALID_FILE_ATTRIBUTES && IsDehydrated(now) && MoveFileExW(tmp.c_str(), abs.c_str(), MOVEFILE_REPLACE_EXISTING)) return true;
+    LOG("빈 자리표시로 바꾸기 실패 %s: %lu", U(abs).c_str(), GetLastError());
+    DeleteFileW(tmp.c_str());
+    return false;
+}
 bool UpdateDehydrated(const std::wstring& abs, int64_t size, int64_t mtimeNs, const std::string& identity) {
+    if (size == 0) {
+        WIN32_FILE_ATTRIBUTE_DATA d{};
+        if (GetFileAttributesExW(abs.c_str(), GetFileExInfoStandard, &d) && IsDehydrated(d.dwFileAttributes) && (d.nFileSizeLow || d.nFileSizeHigh)) return SwapToEmpty(abs, mtimeNs, identity, d.dwFileAttributes);
+    }
     // 주의: CfOpenFileWithOplock 으로 열면 온라인 전용 파일을 Windows 가 먼저 통째로 내려받음 (시험으로 확인).
     //   그래서 NAS 에서 파일이 바뀔 때마다 예전 판을 다 받았음 (8GB 파일도). 보통 방식으로, 자리표시 그대로(OPEN_REPARSE_POINT) 엶.
     HANDLE h = CreateFileW(abs.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
