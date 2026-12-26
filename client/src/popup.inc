@@ -773,6 +773,8 @@ static int HeldLines(const Engine::HeldDir& d) {
 //   나머지는 옮긴 것이 있으면 '옮김', 아니면 '직접 지움'. 카드마다 [지우기|되살리기]를 골라 두고 맨 아래 한 번에 처리
 enum { HK_DEL = 0, HK_MOVE = 1, HK_UNK = 2 };
 struct HeldCard { int64_t n = 0; std::vector<int> dirs; std::vector<std::wstring> lines; std::vector<int> lineDir; };   // lineDir: 줄마다 묶음 번호
+static uint64_t g_armDelAt = 0;   // [전부 지우기]를 한 번 누른 때 (4초 안에 한 번 더 누르면 진행)
+static uint64_t g_batchReqAt = 0; static int g_batchReqN = 0; static bool g_batchReqDel = true;   // 누른 직후 엔진이 받기 전까지 보일 카드
 static size_t g_heldDrawn = 0;   // 창에 보인 묶음 수 ([이대로 처리]는 보인 것만)
 static int HeldKind(const Engine::HeldDir& d) {
     int known = d.inBin + d.byPc + d.nasBin + d.moved + d.movedOut;
@@ -963,7 +965,8 @@ static void DrawHeld(Rect r, const Overall& o) {
         float bt = in.t + 44, half = (in.r - in.l - 8) / 2;
         Rect rRes{in.l, bt, in.l + half, bt + 32}, rDel{in.r - half, bt, in.r, bt + 32};
         ob(H_HALLRES, rRes, 0xE777, L"전부 되살리기", 0xFF7FE0B0, pc ? L"아래 묶음을 모두 지금 PC에 다시 만듭니다 (NAS에서 받아 옴)" : L"아래 묶음을 모두 지금 NAS에 다시 올립니다 (PC 파일로)");
-        ob(H_HALLDEL, rDel, 0xE74D, L"전부 지우기", 0xFFFF9A90, pc ? L"아래 묶음을 모두 지금 NAS에서도 지웁니다 (#recycle 로 가서 되살릴 수 있음)" : L"아래 묶음을 모두 지금 PC에서도 지웁니다 (휴지통으로 가서 되살릴 수 있음)");
+        bool armed = g_armDelAt && GetTickCount64() - g_armDelAt < 4000;
+        ob(H_HALLDEL, rDel, armed ? 0xE73E : 0xE74D, armed ? L"한 번 더 누르면 지움" : L"전부 지우기", armed ? 0xFFFFC46B : 0xFFFF9A90, pc ? L"아래 묶음을 모두 지금 NAS에서도 지웁니다 (#recycle 로 가서 되살릴 수 있음)" : L"아래 묶음을 모두 지금 PC에서도 지웁니다 (휴지통으로 가서 되살릴 수 있음)");
         g_cv.Text(Fmt(L"%d묶음 · %lld개", (int)o.heldDirs.size(), n) + (by > 0 ? L" · " + SizeText(by) : L"") + (o.heldSince ? L" · 처음 알아챈 때 " + WhenAgo(o.heldSince) : L""),
                   {in.l + 24, in.t + 22, in.r, in.t + 40}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, false, true});
     }
@@ -1298,6 +1301,8 @@ static BatchView GetBatch() {
         v.any = true; v.active |= b.active; v.del = b.del; v.onPC = b.onPC;
         v.total += b.total; v.done += b.done; v.stuck += b.stuck; v.bytes += b.bytes; v.end = std::max(v.end, b.end);
     }
+    if (v.any) g_batchReqAt = 0;   // 엔진이 받았음
+    else if (g_batchReqAt && now - g_batchReqAt < 30000) { v.any = true; v.active = true; v.del = g_batchReqDel; v.total = g_batchReqN; v.done = 0; }
     return v;
 }
 static float BatchHeight(const BatchView& v) { return !v.any ? 0.f : v.active ? (v.stuck ? 86.f : 66.f) : 72.f; }
@@ -2204,7 +2209,12 @@ static void OnClick(int id) {
         Overall o = GetOverall();
         if (o.heldDirs.size() > g_heldDrawn) o.heldDirs.resize(g_heldDrawn);
         int64_t n = 0; for (auto& [ci, d] : o.heldDirs) n += d.n;
-        if (del && MessageBoxW(g_pop, Fmt(L"%lld개를 반대쪽에서도 지웁니다.\n(PC는 휴지통, NAS는 #recycle 로 가서 나중에 되살릴 수 있습니다)\n\n지울까요?", n).c_str(), L"Mydrive · 확인", MB_OKCANCEL | MB_ICONWARNING | MB_DEFBUTTON2) != IDOK) return;
+        // 확인: 알림 창 대신 같은 단추를 4초 안에 한 번 더 (알림 창이 팝업 뒤에 숨어 '반응 없음'으로 보이던 문제)
+        if (del) {
+            if (!g_armDelAt || GetTickCount64() - g_armDelAt >= 4000) { g_armDelAt = GetTickCount64(); InvalidateRect(g_pop, nullptr, FALSE); return; }
+            g_armDelAt = 0;
+        }
+        g_batchReqAt = GetTickCount64(); g_batchReqN = (int)n; g_batchReqDel = del;
         for (int k = 0; k < (int)o.heldDirs.size(); k++) {
             auto& [ci, d] = o.heldDirs[k];
             g_heldBusy[HeldLineKey(o, k) + L"#-1"] = GetTickCount64();
