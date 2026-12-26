@@ -2209,11 +2209,7 @@ static void OnClick(int id) {
         Overall o = GetOverall();
         if (o.heldDirs.size() > g_heldDrawn) o.heldDirs.resize(g_heldDrawn);
         int64_t n = 0; for (auto& [ci, d] : o.heldDirs) n += d.n;
-        // 확인: 알림 창 대신 같은 단추를 4초 안에 한 번 더 (알림 창이 팝업 뒤에 숨어 '반응 없음'으로 보이던 문제)
-        if (del) {
-            if (!g_armDelAt || GetTickCount64() - g_armDelAt >= 4000) { g_armDelAt = GetTickCount64(); InvalidateRect(g_pop, nullptr, FALSE); return; }
-            g_armDelAt = 0;
-        }
+        // 확인 없이 바로 (지운 것은 PC 휴지통·NAS #recycle 에 남음)
         g_batchReqAt = GetTickCount64(); g_batchReqN = (int)n; g_batchReqDel = del;
         for (int k = 0; k < (int)o.heldDirs.size(); k++) {
             auto& [ci, d] = o.heldDirs[k];

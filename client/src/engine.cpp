@@ -1369,6 +1369,7 @@ bool Engine::PassOnce() {
     }
     {   // 파일 하나씩 [지우기]·[되살리기] (묶음 선택보다 먼저: 묶음 되살리기는 지우기로 정한 것을 건드리지 않고, 묶음 지우기는 되살린 것을 못 찾음)
         std::vector<std::pair<std::string, bool>> pc, pr;
+        heldAsk_ = false;   // 보류 결정을 이번 차례에서 받음
         { std::lock_guard<std::mutex> g(cfMu_); pc.swap(pathConfirm_); pr.swap(pathRestore_); }
         int nc = 0, nr = 0;
         if (!pc.empty() || !pr.empty()) {
@@ -1801,7 +1802,7 @@ bool Engine::PassOnce() {
     // '공간 확보'도 맨 먼저 (사용자가 직접 시킨 일)
     if (cloudOn_) {
         for (auto& p : dehy) {
-            if (stop_ || Paused()) return any;
+            if (stop_ || Paused() || heldAsk_) return any;
             std::wstring a = Abs(cfg_.localRoot, p);
             if (!cloud::Dehydrate(a)) continue;   // 쓰는 중이면 다음에
             // '공간 확보' 표시는 위 폴더가 '항상 유지'가 아닐 때만 지움 (보통 온라인 전용으로 돌아감).
@@ -1815,7 +1816,7 @@ bool Engine::PassOnce() {
     // 폴더 만들기: 같은 깊이끼리는 서로 상관없어 통로 8개로 함께 (전에는 하나씩 — NAS 폴더 수천 개가 초당 3개꼴로 몇십 분)
     //   위 폴더가 먼저 있어야 하므로 깊이 차례(얕은 것 먼저)는 지킴. SetBase 는 스스로 잠금
     for (size_t i = 0; i < dirs.size();) {
-        if (stop_ || Paused()) return any;
+        if (stop_ || Paused() || heldAsk_) return any;
         size_t j = i; int dep = Depth(dirs[i].p);
         while (j < dirs.size() && Depth(dirs[j].p) == dep) j++;
         std::vector<std::pair<const Item*, RemoteE>> mk;   // 이 깊이에서 NAS·PC 에 만들 것 (remote_ 는 잠근 채 미리 꺼내 둠)
@@ -1833,7 +1834,7 @@ bool Engine::PassOnce() {
             std::atomic<size_t> next{0};
             std::atomic<bool> anyMk{false};
             auto work = [&] {
-                for (size_t k; !stop_ && !Paused() && (k = next++) < mk.size();) {
+                for (size_t k; !stop_ && !Paused() && !heldAsk_ && (k = next++) < mk.size();) {
                     const Item& it = *mk[k].first;
                     if (Safe("폴더 만들기", [&] { return it.a == MkR ? MkdirRemote(it.p) : MkdirLocal(it.p, mk[k].second); })) anyMk = true;
                     stats.pending--;
@@ -1863,7 +1864,7 @@ bool Engine::PassOnce() {
     const int64_t kBig = 8LL * 1024 * 1024;
     std::vector<Job> smallJobs;
     for (auto& it : files) {
-        if (stop_ || Paused()) return any;
+        if (stop_ || Paused() || heldAsk_) return any;
         auto& p = it.p;
         // 다른 프로그램이 쓰는 중이면 이번엔 건너뜀 (잠시 뒤 다시) — 뒤의 파일은 그대로 진행
         {
@@ -1932,7 +1933,7 @@ bool Engine::PassOnce() {
         const size_t kBatchN = 32;
         auto tiny = [&](const Job& j) { return j.kind == Job::Up && j.size <= kTiny && batchOk_ && UpRateLimit() <= 0; };
         auto work = [&] {
-            for (size_t k; !stop_ && !Paused() && (k = next++) < smallJobs.size();) {   // 멈추면 줄에 남은 것은 다음 차례로
+            for (size_t k; !stop_ && !Paused() && !heldAsk_ && (k = next++) < smallJobs.size();) {   // 멈추면 줄에 남은 것은 다음 차례로
                 while (UpperBusy(cfg_.rank) && !stop_) Sleep(200);   // 우선순위 '높음' 연결이 먼저
                 if (!tiny(smallJobs[k])) {
                     if (Safe("옮기기", [&] { return RunJob(smallJobs[k]); })) anyJob = true;
@@ -1968,7 +1969,7 @@ bool Engine::PassOnce() {
     // 탐색기 연동: 항상 유지 → 받기(큰 파일 통로) / 공간 확보 → 내용 비우기 / 보통 파일 → 자리표시로 바꾸고 '맞춰짐' 표시
     if (cloudOn_) {
         for (auto& p : autoFree) {
-            if (stop_ || Paused()) return any;
+            if (stop_ || Paused() || heldAsk_) return any;
             if (!cloud::Dehydrate(Abs(cfg_.localRoot, p))) continue;   // 열려 있으면 그대로 둠
             LocalE now; if (StatLocal(p, now)) local_[p] = now;
             Event("☁ 자동 공간 확보 (오래 안 씀)", p, std::to_string(now.s) + " B");
@@ -1976,7 +1977,7 @@ bool Engine::PassOnce() {
         }
         for (auto& p : unpinDirs) cloud::ClearPin(Abs(cfg_.localRoot, p), true);
         if (!unregister_) ApplyKeepDirs();
-        for (auto& p : conv) { if (stop_ || Paused()) return any; InSync(p, local_[p].d); }
+        for (auto& p : conv) { if (stop_ || Paused() || heldAsk_) return any; InSync(p, local_[p].d); }
         if (conv.size() >= 2000) any = true;   // 더 남음 → 곧 이어서
         std::vector<std::string> retry;
         { std::lock_guard<std::mutex> g(spMu_); retry.assign(syncPending_.begin(), syncPending_.end()); }
@@ -2018,7 +2019,7 @@ bool Engine::PassOnce() {
             for (std::string q = Parent(it.p); !q.empty(); q = Parent(q)) keep.insert(q);
     std::set<std::string> gone;
     for (auto& it : dels) {
-        if (stop_ || Paused()) return any;
+        if (stop_ || Paused() || heldAsk_) return any;
         auto& p = it.p;
         if (keep.count(p)) { Event("폴더 유지", p, "안에 새로 생기거나 고친 파일이 있음"); stats.pending--; continue; }
         if ((it.a == DelL && exclUnderL.count(p)) || (it.a == DelR && exclUnderR.count(p))) { Event("폴더 유지", p, "필터로 뺀 파일이 들어 있음"); stats.pending--; continue; }
