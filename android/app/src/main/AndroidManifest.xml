@@ -45,6 +45,15 @@
             <!-- 앱 아이콘 길게 누르기: PC 에서 이 휴대폰 열기 -->
             <meta-data android:name="android.app.shortcuts" android:resource="@xml/shortcuts" />
         </activity>
+        <!-- 다른 앱의 '파일 열기' → 연결 앱 창에 Mydrive (저장 · 풀어서 저장 · 보기).
+             별명으로 둔 까닭: 우리 앱이 띄우는 '다른 앱으로 열기' 창에서 이 항목만 빼려고 (Transfers.openChooser) -->
+        <activity-alias android:name=".OpenAlias" android:targetActivity=".MainActivity" android:exported="true" android:label="Mydrive">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:scheme="content" android:mimeType="*/*" />
+            </intent-filter>
+        </activity-alias>
         <!-- 다른 앱의 '파일 첨부': 기본 파일 선택창의 메뉴에 Mydrive 로 나타남 -->
         <activity android:name=".PickActivity" android:exported="true" android:label="Mydrive"
             android:configChanges="orientation|screenSize|screenLayout|keyboardHidden" android:windowSoftInputMode="adjustResize">

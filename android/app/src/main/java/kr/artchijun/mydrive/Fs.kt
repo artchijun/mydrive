@@ -233,11 +233,15 @@ class Fs(private val ctx: Context, private val api: Api) {
             if (!n.startsWith(pre) || n == dir) continue
             val rest = n.removePrefix(pre)
             val first = rest.substringBefore('/')
+            if (first.isEmpty() || first == "." || first == ".." || first.contains('\\')) continue   // 풀 때 폴더 밖으로 나가려는 이름은 버림
             if (rest.contains('/') || e.isDirectory) { if (!out.containsKey(first)) out[first] = Item(first, true, 0, e.time, pre + first) }
             else out[first] = Item(first, false, e.size, e.time, pre + first)
         }
         out.values.toList()
     }
+
+    /** 압축 파일 안의 파일 수 (폴더 빼고) */
+    fun zipCount(f: File): Int = openZip(f).use { z -> z.entries().asSequence().count { !it.isDirectory } }
 
     private fun zipWalk(f: File, under: String): List<ZipEntry> = openZip(f).use { z ->
         z.entries().toList().filter { !it.isDirectory && (it.name == under || it.name.startsWith("$under/")) }

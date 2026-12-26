@@ -77,7 +77,8 @@ class MainActivity : Activity(), Transfers.Listener {
     private var rows: List<Row> = emptyList()
     private val sel = linkedSetOf<String>()        // 고른 항목 (path)
     private var clip: Clip? = null
-    private var pending: List<Uri> = emptyList()   // 다른 앱의 '공유'로 받은 파일
+    private var pending: List<Uri> = emptyList()   // 다른 앱의 '공유'·'열기'로 받은 파일
+    private var pendingName: Pair<Uri, String>? = null         // '열기'로 받은 파일의 이름 (확장자를 붙인 것)
     private var upd: Update.Info? = null
     private var loadSeq = 0
     private var nasRoots: List<RootInfo> = emptyList()
@@ -151,13 +152,13 @@ class MainActivity : Activity(), Transfers.Listener {
         build()
         if (Sync.pairs(this).isNotEmpty()) SyncService.refresh(this)   // 동기화 예약·감시 다시 걸기 (앱을 새로 깔았을 때 등)
         restoreTabs(fresh = savedInstanceState == null)
-        if (!takeGo(intent)) takeShare(intent)
+        if (!takeGo(intent) && !takeOpen(intent)) takeShare(intent)
         renderTabs(); load()
         loadNas(); loadCloud()
         if (pf.bool("phoneShare", false) && pf.paired && !PhoneShareService.running) try { PhoneShareService.start(this) } catch (e: Exception) { }   // 켜 두었던 'PC 에서 이 휴대폰 열기' 이어서
     }
 
-    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); if (!takeGo(intent)) takeShare(intent) }
+    override fun onNewIntent(intent: Intent) { super.onNewIntent(intent); if (!takeGo(intent) && !takeOpen(intent)) takeShare(intent) }
 
     /** 홈 화면 바로 가기로 들어옴 */
     private fun takeGo(i: Intent?): Boolean {
@@ -1111,7 +1112,7 @@ class MainActivity : Activity(), Transfers.Listener {
 
     private fun openFile(f: File) {
         if (f.name.endsWith(".apk", true)) { installApk(f); return }
-        try { startActivity(Intent.createChooser(Transfers.viewIntent(this, f), f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+        try { startActivity(Transfers.openChooser(this, Transfers.viewIntent(this, f), f.name).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
         catch (x: Exception) { toast("이 파일을 열 앱이 없습니다") }
     }
 
@@ -1288,7 +1289,7 @@ class MainActivity : Activity(), Transfers.Listener {
             kinds.forEach { (icon, name, mime) -> item(icon, name, sub = if (mime == "*/*") "열 수 있는 앱을 모두 보여 줌" else null) {
                 withFile(l, it) { f ->
                     val i = Intent(Intent.ACTION_VIEW).setDataAndType(FilesProvider.uriFor(this@MainActivity, f), mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                    try { startActivity(Intent.createChooser(i, f.name)) } catch (e: Exception) { toast("이 형식으로 열 앱이 없습니다") }
+                    try { startActivity(Transfers.openChooser(this@MainActivity, i, f.name)) } catch (e: Exception) { toast("이 형식으로 열 앱이 없습니다") }
                 }
             } }
         }
@@ -1363,6 +1364,65 @@ class MainActivity : Activity(), Transfers.Listener {
         importUris(uris)
     }
 
+    // ---------- 다른 앱의 '파일 열기' → 연결 앱에서 Mydrive 를 고름 ----------
+    private fun takeOpen(i: Intent?): Boolean {
+        if (i?.action != Intent.ACTION_VIEW) return false
+        val u = i.data ?: return true
+        val mime = i.type
+        setIntent(Intent(this, MainActivity::class.java))   // 화면을 다시 만들 때 또 묻지 않게
+        if (i.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return true   // 최근 앱에서 되살아난 것: 읽을 권한이 이미 없음
+        if (u.scheme != "content") { toast("이 파일은 열 수 없습니다"); return true }
+        if (u.authority == "$packageName.files") { toast("이미 Mydrive 에 있는 파일입니다"); return true }
+        toast("파일을 확인하는 중…")
+        net.execute {
+            val r = runCatching {
+                val s = describe(u)
+                val name = nameWithExt(s.name, mime ?: contentResolver.getType(u))
+                // ZIP 은 앱 안에 받아 두어야 안을 볼 수 있음 → 안의 파일 수도 함께 보여 줌
+                val zip = if (name.endsWith(".zip", true)) runCatching { keepOpen(u, name) }.getOrNull() else null
+                Triple(s, name, zip?.let { z -> runCatching { z to fs.zipCount(z) }.getOrNull() })
+            }
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                r.onSuccess { (s, name, zip) -> openSheet(s, name, zip) }.onFailure { toast("이 파일을 읽지 못했습니다") }
+            }
+        }
+        return true
+    }
+
+    /** 이름에 확장자가 없으면 알려 준 종류로 붙임 */
+    private fun nameWithExt(name: String, mime: String?): String {
+        if (name.substringAfterLast('.', "").length in 1..5) return name
+        val e = when (mime) { "application/zip", "application/x-zip-compressed" -> "zip"; else -> mime?.let { android.webkit.MimeTypeMap.getSingleton().getExtensionFromMimeType(it) } }
+        return if (e == null) name else "$name.$e"
+    }
+
+    /** 다른 앱이 준 파일을 앱 안에 받아 둠 (보기·풀기용, 이틀 지난 것은 지움) */
+    private fun keepOpen(u: Uri, name: String): File {
+        val base = File(cacheDir, "open/~in")
+        val cut = System.currentTimeMillis() - 2 * 24 * 3600_000L
+        base.listFiles()?.forEach { if (it.lastModified() < cut) it.deleteRecursively() }
+        val dir = File(base, Api.newId()).apply { mkdirs() }
+        val f = File(dir, name.takeIf { it != "." && it != ".." } ?: "파일")
+        try { (contentResolver.openInputStream(u) ?: throw java.io.IOException("파일을 열 수 없음")).use { inp -> f.outputStream().use { inp.copyTo(it, 256 * 1024) } } }
+        catch (e: Exception) { dir.deleteRecursively(); throw e }
+        return f
+    }
+
+    private fun openSheet(s: Src, name: String, zip: Pair<File, Int>?) {
+        val vk = ViewerActivity.kindOf(name)
+        val sub = listOfNotNull(if (s.size >= 0) Fmt.size(s.size) else null, zip?.let { "파일 ${it.second}개" }).joinToString(" · ")
+        Sheet.show(this, ui, name, sub.ifEmpty { null }, if (zip != null) "zip" else "doc") {
+            item("download", "저장", sub = "NAS · 휴대폰 · 클라우드에서 자리 고르기") { pending = listOf(s.uri); pendingName = s.uri to name; refreshChrome(); pickSaveDest() }
+            if (zip != null) {
+                item("zip", "풀어서 저장", sub = "안의 파일 ${zip.second}개를 고른 폴더에") { pickSaveDest(zip = zip) }
+                item("eye", "안을 보기", sub = "풀지 않고 목록만") { openInTab(Loc("zip", zip.first.path)) }
+            } else if (vk != null) item("eye", "바로 보기", sub = "저장하지 않고 열어 봄") {
+                bg({ keepOpen(s.uri, name) }) { f -> ViewerActivity.start(this@MainActivity, Loc("local", f.parent!!), listOf(f.name), listOf(f.length()), listOf(f.lastModified()), 0, vk) }
+            }
+        }
+    }
+
     private fun takeShare(i: Intent?) {
         if (i == null) return
         val uris = mutableListOf<Uri>()
@@ -1371,16 +1431,17 @@ class MainActivity : Activity(), Transfers.Listener {
             Intent.ACTION_SEND_MULTIPLE -> (if (Build.VERSION.SDK_INT >= 33) i.getParcelableArrayListExtra(Intent.EXTRA_STREAM, Uri::class.java) else @Suppress("DEPRECATION") i.getParcelableArrayListExtra(Intent.EXTRA_STREAM))?.let { uris += it }
         }
         if (uris.isEmpty()) return
-        pending = uris
+        pending = uris; pendingName = null
         setIntent(Intent(this, MainActivity::class.java))   // 화면을 다시 만들 때(설정 바꿈 등) 같은 파일을 또 받지 않게
         if (::title.isInitialized) { refreshChrome(); list.postDelayed({ pickSaveDest() }, 700) }   // NAS 목록이 올 틈을 조금 둠
     }
 
     // ---------- 받은 파일을 저장할 곳 고르기 (SavePick: 아래에서 올라오는 판) ----------
     //   NAS 가 맨 위 → 자주 쓰는 곳(지난번·지금 폴더·즐겨찾기·최근) → 휴대폰 → 클라우드
-    private fun pickSaveDest(tries: Int = 0) {
-        if (pending.isEmpty() || isFinishing) return
-        if (pf.paired && nasRoots.isEmpty() && nasErr == null && tries < 8) { list.postDelayed({ pickSaveDest(tries + 1) }, 400); return }   // NAS 목록을 조금 기다림
+    //   zip 을 주면 그 압축 파일을 고른 폴더에 풂
+    private fun pickSaveDest(tries: Int = 0, zip: Pair<File, Int>? = null) {
+        if ((zip == null && pending.isEmpty()) || isFinishing) return
+        if (pf.paired && nasRoots.isEmpty() && nasErr == null && tries < 8) { list.postDelayed({ pickSaveDest(tries + 1, zip) }, 400); return }   // NAS 목록을 조금 기다림
         val seen = HashSet<String>()
         fun P(title: String, l: Loc?, sub: String = ""): SavePick.Place? = if (l != null && l.writable && seen.add(l.key())) SavePick.Place(title, sub, l) else null
         val nas = (nasRoots.filter { it.name !in nasHidden() }.map { P(it.name, Loc("nas", it.name), "NAS 동기화 폴더 · %,d개".format(it.items)) } +
@@ -1392,12 +1453,22 @@ class MainActivity : Activity(), Transfers.Listener {
         val prim = fs.volumes().first().root.path
         val phone = (listOf(P("다운로드", Loc("local", prim, "Download"), volTitle(prim) + "/Download")) + fs.volumes().map { v -> P(v.title, Loc("local", v.root.path)) }).filterNotNull()
         val cloud = CloudDrive.all(this).mapNotNull { c -> P(c.title, Loc("cloud", c.id), c.account) }
-        val names = pending.map { u -> describe(u).name }
-        SavePick(this, ui, fs, net, "받은 파일 ${pending.size}개 저장", names,
+        val names = if (zip != null) listOf(zip.first.name) else pending.map { u -> pendingName?.takeIf { it.first == u }?.second ?: describe(u).name }
+        SavePick(this, ui, fs, net, if (zip != null) "압축 풀기 — 파일 ${zip.second}개" else "받은 파일 ${pending.size}개 저장", names,
             listOf("NAS" to nas, "자주 쓰는 곳" to often, "휴대폰" to phone, "클라우드" to cloud),
             iconOf = { tabIcon(it) }, textOf = { placeText(it) },
             askName = { done -> ask("새 폴더", "") { n -> if (n.isNotBlank()) done(n.trim()) } },
             onPick = { l, kids ->
+                if (zip != null) {
+                    pf.putStr("lastSave", l.key()); addRecent(l); askNotify()
+                    val z = Loc("zip", zip.first.path)
+                    // 이름이 겹치면 번호를 붙임 (덮어쓰지 않음)
+                    Transfers.add(this, Transfers.Job(Transfers.Kind.COPY, l.root, zip.first.name) { job ->
+                        fs.transfer(job, z, fs.list(z, true), l, false, Fs.RENAME, Fs.SKIP) ?: "파일 ${zip.second}개를 풀었습니다"
+                    }.apply { from = zip.first.name; to = place(l) })
+                    toast("‘${placeText(l)}’ 에 풉니다")
+                    return@SavePick
+                }
                 val u = pending; pending = emptyList()
                 pf.putStr("lastSave", l.key()); addRecent(l)
                 importUris(u, l, kids); refreshChrome()
@@ -1432,7 +1503,7 @@ class MainActivity : Activity(), Transfers.Listener {
         askNotify()
         val taken = (known ?: if (dest == tab.loc) items else emptyList()).map { it.name.lowercase() }.toMutableSet()
         for (u in uris) {
-            val s = describe(u)
+            val s = describe(u).let { d -> pendingName?.takeIf { it.first == u }?.let { Src(d.uri, it.second, d.size, d.mtimeNs) } ?: d }
             val name = Fmt.uniqueName(s.name) { taken.contains(it.lowercase()) }
             taken += name.lowercase()
             Transfers.add(this, Transfers.Job(if (l.kind == "nas" || l.kind == "cloud") Transfers.Kind.UP else Transfers.Kind.COPY, l.root, name) { job ->

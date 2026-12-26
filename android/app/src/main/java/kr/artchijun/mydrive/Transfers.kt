@@ -150,6 +150,10 @@ object Transfers {
         return "다운로드/Mydrive/$name"
     }
 
+    /** 앱 고르기 창 — Mydrive 자신은 뺌 (이미 Mydrive 에서 여는 중) */
+    fun openChooser(ctx: Context, i: Intent, title: String): Intent =
+        Intent.createChooser(i, title).putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, arrayOf(android.content.ComponentName(ctx.packageName, "kr.artchijun.mydrive.OpenAlias")))
+
     fun viewIntent(ctx: Context, f: File): Intent {
         val uri: Uri = FilesProvider.uriFor(ctx, f)
         return Intent(Intent.ACTION_VIEW).setDataAndType(uri, FilesProvider.mimeOf(f.name))

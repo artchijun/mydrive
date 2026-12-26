@@ -131,7 +131,7 @@ class ViewerActivity : Activity() {
         val i = Intent(Intent.ACTION_SEND).putExtra(Intent.EXTRA_STREAM, FilesProvider.uriFor(this, f)).setType(FilesProvider.mimeOf(f.name)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         startActivity(Intent.createChooser(i, "공유"))
     }
-    private fun openWith(f: File) { try { startActivity(Intent.createChooser(Transfers.viewIntent(this, f), f.name)) } catch (e: Exception) { toast("열 앱이 없습니다") } }
+    private fun openWith(f: File) { try { startActivity(Transfers.openChooser(this, Transfers.viewIntent(this, f), f.name)) } catch (e: Exception) { toast("열 앱이 없습니다") } }
     private fun toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_LONG).show()
 
     private fun show() {
