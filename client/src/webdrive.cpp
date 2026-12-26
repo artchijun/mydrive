@@ -60,7 +60,7 @@ bool Hidden(const std::string& p) {
     return false;
 }
 Ent FromJ(const json& j) {
-    Ent e; e.d = j.value("d", false); e.s = j.value("s", (int64_t)0); e.m = j.value("m", (int64_t)0); e.i = j.value("i", (uint64_t)0); return e;
+    Ent e; if (!j.is_object()) return e; e.d = j.value("d", false); e.s = j.value("s", (int64_t)0); e.m = j.value("m", (int64_t)0); e.i = j.value("i", (uint64_t)0); return e;
 }
 bool g_loaded = false, g_loadOk = false;
 std::mutex g_loadMu;
@@ -603,7 +603,7 @@ struct WebDrive::Impl {
         uploading--;
         if (!r.ok()) { Ev("올리기 실패", fo.path, (r.error.empty() ? std::to_string(r.status) : r.error) + " · 잠시 뒤 다시"); return false; }
         json j = json::parse(r.body, nullptr, false);
-        Ent e; if (!j.is_discarded()) e = FromJ(j); else { e.s = fo.size; e.m = fo.mtime; }
+        Ent e; if (j.is_object()) e = FromJ(j); else { e.s = fo.size; e.m = fo.mtime; }
         Put(fo.path, e);
         fo.dirty = false; fo.isNew = false; fo.ino = e.i;
         Ev("↑ 올림", fo.path, std::to_string(e.s) + " B");

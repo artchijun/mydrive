@@ -241,6 +241,17 @@ void Engine::Load() {
     rd.T(n);
     for (uint64_t k = 0; k < n && !rd.bad; k++) { std::string p = rd.S(); RemoteE e; rd.T(e); remote[p] = e; }
     if (rd.bad) { LOG("[%s] 상태 파일이 손상됨 — 처음부터 맞춤 (지우지 않고 비교만)", cfg_.name.c_str()); return; }
+    // 0.5.81 까지: 받거나 올리다 잘린 파일을 크기가 다른데도 '맞춰짐'으로 적을 수 있었음 → 다시 맞추게 함
+    //   NAS 판이 비었으면 PC 판을 다시 올리고, 그 밖에는 기록을 잊어 둘 다 남김 (어느 쪽도 덮지 않음)
+    int fix = 0;
+    for (auto it = base.begin(); it != base.end();) {
+        BaseE& b0 = it->second;
+        if (b0.d || b0.ls == b0.rs) { ++it; continue; }
+        LOG("[%s] 크기가 다른데 맞춰짐으로 적힌 파일: %s (PC %lld / NAS %lld B) — 다시 맞춤", cfg_.name.c_str(), it->first.c_str(), (long long)b0.ls, (long long)b0.rs);
+        fix++;
+        if (b0.rs == 0) { b0.ls = 0; ++it; } else it = base.erase(it);
+    }
+    if (fix) dirty_ = true;
     epoch_ = ep; seq_ = sq; base_ = std::move(base); remote_ = std::move(remote);
     RebuildIdx();
 }
@@ -248,6 +259,13 @@ void Engine::Load() {
 // ---------- NAS 목록 ----------
 static RemoteE FromJ(const json& j) {
     RemoteE e; e.d = j.value("d", false); e.s = j.value("s", (int64_t)0); e.m = j.value("m", (int64_t)0); e.i = j.value("i", (uint64_t)0); return e;
+}
+
+// 파일 정보가 제대로 들어 있는 응답인가 (로그인 화면·프록시 안내 같은 엉뚱한 200 응답이 올 수 있음)
+static bool GoodE(const json& j) { return j.is_object() && j.contains("s") && j["s"].is_number() && j.contains("m") && j["m"].is_number(); }
+// 스레드 안에서 예외가 새면 앱이 통째로 꺼짐 → 기록하고 '실패'로 (다음 차례에 다시)
+template <class Fn> static bool Safe(const char* what, Fn&& f) {
+    try { return f(); } catch (const std::exception& e) { LOG("%s 중 오류: %s — 다음 차례에 다시", what, e.what()); return false; }
 }
 
 void Engine::ApplyRemoteEntry(const std::string& p, const RemoteE& e) { remote_[p] = e; }
@@ -261,7 +279,7 @@ bool Engine::RefreshRemote() {
             if (!r.ok()) { stats.online = false; LOG("[%s] NAS 연결 실패: %s %d", cfg_.name.c_str(), r.error.c_str(), r.status); return false; }
             stats.online = true;
             json j = json::parse(r.body, nullptr, false);
-            if (j.is_discarded()) return false;
+            if (!j.is_object()) { stats.online = false; LOG("[%s] NAS 응답을 알아볼 수 없음 (변경 기록)", cfg_.name.c_str()); return false; }
             if (!j.value("reset", false)) {
                 auto& ch = j["changes"];
                 for (auto& c : ch) {
@@ -279,7 +297,9 @@ bool Engine::RefreshRemote() {
         if (!r.ok()) { stats.online = false; LOG("[%s] NAS 목록 받기 실패: %s %d", cfg_.name.c_str(), r.error.c_str(), r.status); return false; }
         stats.online = true;
         json j = json::parse(r.body, nullptr, false);
-        if (j.is_discarded()) return false;
+        if (!j.is_object() || !j.contains("entries") || !(j["entries"].is_array() || j["entries"].is_null()) || !j.contains("epoch") || !j["epoch"].is_string() || !j.contains("seq") || !j["seq"].is_number()) {
+            stats.online = false; LOG("[%s] NAS 응답을 알아볼 수 없음 (전체 목록) — 들고 있던 목록을 그대로 둠", cfg_.name.c_str()); return false;
+        }
         remote_.clear();
         for (auto& e : j["entries"]) ApplyRemoteEntry(e["p"], FromJ(e));
         epoch_ = j["epoch"]; seq_ = j["seq"]; dirty_ = true;
@@ -333,7 +353,10 @@ bool Engine::ListDir(const std::string& dir, uint8_t parentPin, int64_t nowNs, s
             e = (FILE_ID_BOTH_DIR_INFO*)((char*)e + e->NextEntryOffset);
         }
     }
+    DWORD er = GetLastError();
     CloseHandle(h);
+    // 중간에 오류로 멈춘 것이면 '모름'으로: 예전에는 다 읽은 것으로 쳐서, 못 읽은 파일을 '지움'으로 보고 NAS 에서도 지울 수 있었음
+    if (er != ERROR_NO_MORE_FILES && er != ERROR_FILE_NOT_FOUND) { LOG("[%s] 폴더를 끝까지 읽지 못함 (코드 %lu): %s", cfg_.name.c_str(), er, dir.c_str()); return false; }
     return true;
 }
 
@@ -399,7 +422,10 @@ bool Engine::ScanLocal() {
             pin = it->second.pin;
         }
         kids.clear();
-        if (!ListDir(dir, pin, nowNs, kids, exclPlain)) continue;   // 못 열면 아는 그대로 둠 (사라진 것이면 위 폴더를 읽을 때 지워짐)
+        if (!ListDir(dir, pin, nowNs, kids, exclPlain)) {   // 못 읽으면 아는 그대로 둠 (사라진 것이면 위 폴더를 읽을 때 지워짐). 아직 있는 폴더면 다음에 다시 읽음
+            if (GetFileAttributesW(Abs(cfg_.localRoot, dir).c_str()) != INVALID_FILE_ATTRIBUTES) { std::lock_guard<std::mutex> g(ddMu_); dirtyDirs_.insert(dir); }
+            continue;
+        }
         nDirs++;
         std::string pre = dir.empty() ? std::string() : dir + "/";
         std::set<std::string> have;
@@ -508,22 +534,27 @@ bool Engine::UploadDone(const std::string& p, const LocalE& l, const Resp& r, st
     }
     if (!r.ok()) { stats.errors++; Event("올리기 실패", p, r.error.empty() ? std::to_string(r.status) + " " + r.body : r.error); return false; }
     json j = json::parse(r.body, nullptr, false);
+    if (!GoodE(j)) { stats.errors++; Event("올리기 실패", p, "NAS 응답을 알아볼 수 없음"); return false; }
     RemoteE re = FromJ(j);
+    // NAS 에 들어간 크기가 올리려던 것과 다르면(올리는 순간 파일이 비었거나 줄었음) '맞춰짐'으로 치지 않고, 들어간 판만 적어 두고 다시 올림
+    LocalE sent = l; sent.s = re.s;
+    bool whole = re.s == l.s;
     LocalE now;
     {
         std::lock_guard<std::recursive_mutex> g(mu_);
         bool here = StatLocal(p, now);
         bool mark = marks == nullptr;
-        if (here && now.s == l.s && SameTime(now.m, l.m)) { SetBase(p, now, re, mark); if (!mark) marks->push_back({p, now.d}); }
+        if (here && whole && now.s == l.s && SameTime(now.m, l.m)) { SetBase(p, now, re, mark); if (!mark) marks->push_back({p, now.d}); }
         else if (!here) SetBase(p, l, re);   // 다 올린 뒤 지워짐 → 다음 차례에 NAS에서도 지움 (예전에는 PC로 도로 받아 와서 되살아났음)
         else {
             // 올리는 사이 PC 에서 또 바뀜 → '올린 판'을 마지막으로 맞춘 상태로 적어 두고, 다음 차례에 새 판을 다시 올림.
             //   예전에는 NAS 쪽만 적어서 다음 차례에 'PC·NAS 둘 다 바뀜'으로 보고 충돌 사본을 만들었음 (최신 판이 충돌 사본으로 가고 본 파일은 옛 판으로 돌아감)
-            SetBase(p, l, re, false);
+            SetBase(p, sent, re, false);
             auto it = local_.find(p);
             if (it != local_.end()) { now.pin = it->second.pin; it->second = now; }
         }
     }
+    if (!whole) { stats.errors++; Event("올리기 실패", p, "NAS에 들어간 크기가 다름 (" + std::to_string(re.s) + "/" + std::to_string(l.s) + " B) — 다시 올림"); return false; }
     stats.up++;
     Event("↑ 올림", p, std::to_string(l.s) + " B");
     return true;
@@ -594,9 +625,9 @@ int Engine::UploadBatch(const std::vector<const Job*>& jobs, bool& fallback) {
         if (!arr || i >= arr->size()) { one.status = 0; one.error = "서버 응답에 결과가 없음"; }
         else {
             const json& it = (*arr)[i];
-            one.status = it.value("status", 0);
-            if (it.contains("e")) one.body = it["e"].dump();
-            else if (it.contains("err")) one.body = it["err"].dump();
+            if (it.is_object()) one.status = it.value("status", 0);
+            if (it.is_object() && it.contains("e")) one.body = it["e"].dump();
+            else if (it.is_object() && it.contains("err")) one.body = it["err"].dump();
         }
         if (UploadDone(o.j->p, o.j->l, one, &marks)) okN++;
     }
@@ -754,6 +785,7 @@ bool Engine::MkdirRemote(const std::string& p) {
     Resp r = http_.Req(L"POST", "/v1/mkdir", {{"root", cfg_.name}, {"path", p}});
     if (!r.ok()) { stats.errors++; Event("NAS 폴더 만들기 실패", p, r.error); return false; }
     json j = json::parse(r.body, nullptr, false);
+    if (!j.is_object()) { stats.errors++; Event("NAS 폴더 만들기 실패", p, "NAS 응답을 알아볼 수 없음"); return false; }
     LocalE l; StatLocal(p, l);
     SetBase(p, l, FromJ(j));
     Event("↑ 폴더", p);
@@ -799,7 +831,35 @@ void Engine::BatchTick(const std::string& p) {
     std::lock_guard<std::mutex> g(cfMu_);
     if (batch_.active && batchPaths_.erase(p)) batch_.done++;
 }
+// 휴지통에 들어갈 수 없는 까닭 (들어갈 수 있으면 빈 값). Windows 는 휴지통보다 큰 것을 묻지 않고 영구 삭제하므로 미리 살핌
+static std::string NoBin(const std::wstring& path, int64_t bytes) {
+    wchar_t vol[MAX_PATH] = {}, id[64] = {};
+    int64_t maxMB = -1;
+    if (GetVolumePathNameW(path.c_str(), vol, MAX_PATH)) {
+        UINT t = GetDriveTypeW(vol);
+        if (t == DRIVE_REMOTE || t == DRIVE_RAMDISK || t == DRIVE_CDROM) return "이 드라이브에는 휴지통이 없음";
+        if (GetVolumeNameForVolumeMountPointW(vol, id, 64)) {
+            std::wstring g = id; size_t a = g.find(L'{'), b = g.find(L'}');
+            if (a != std::wstring::npos && b != std::wstring::npos) {
+                DWORD v = 0, n = sizeof v;
+                if (RegGetValueW(HKEY_CURRENT_USER, (L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\BitBucket\\Volume\\" + g.substr(a, b - a + 1)).c_str(), L"MaxCapacity", RRF_RT_REG_DWORD, nullptr, &v, &n) == ERROR_SUCCESS) maxMB = v;
+            }
+        }
+    }
+    wchar_t e[32]; if (GetEnvironmentVariableW(L"MYDRIVE_BIN_MAX_MB", e, 32)) maxMB = _wtoi64(e);   // 시험용
+    if (maxMB >= 0 && bytes > maxMB * 1024 * 1024) return "휴지통(최대 " + std::to_string(maxMB) + " MB)보다 커서 영구 삭제됨 — 지우지 않고 둠. 직접 지우거나 휴지통 크기를 늘리세요";
+    return {};
+}
+
 bool Engine::DeleteLocal(const std::string& p) {
+    {
+        int64_t bytes = 0; std::string pre = p + "/";
+        auto add = [&](const LocalE& l) { if (!l.d && !cloud::IsDehydrated(l.a)) bytes += l.s; };
+        if (auto it = local_.find(p); it != local_.end()) add(it->second);
+        for (auto i = local_.lower_bound(pre); i != local_.end() && i->first.compare(0, pre.size(), pre) == 0; ++i) add(i->second);
+        std::string why = NoBin(Abs(cfg_.localRoot, p).substr(4), bytes);
+        if (!why.empty()) { stats.errors++; Event("로컬 삭제 실패", p, why); return false; }
+    }
     std::wstring a = Abs(cfg_.localRoot, p).substr(4);   // 휴지통 기능은 \\?\ 를 못 받음
     a.push_back(L'\0');
     SHFILEOPSTRUCTW op{};
@@ -961,7 +1021,7 @@ bool Engine::DetectRenames() {
                         Rekey(p, q);
                         InSync(q, b.d); cloud::RefreshShell(Abs(cfg_.localRoot, q));   // 이름을 바꾸면 Windows 가 '맞춰짐' 표시를 지움 → 다시 붙임 (안 그러면 탐색기에 계속 '보류 중')
                         json j = json::parse(res.body, nullptr, false);
-                        if (!j.is_discarded()) { RemoteE nr = FromJ(j); remote_[q] = nr; base_[q].ri = nr.i; base_[q].rm = nr.m; }
+                        if (GoodE(j)) { RemoteE nr = FromJ(j); remote_[q] = nr; base_[q].ri = nr.i; base_[q].rm = nr.m; }
                         stats.moved++; any = true;
                         Event("↑ 이름 바꿈", p, "→ " + q);
                     } else Event("이름 바꾸기 실패", p, res.error + " " + std::to_string(res.status));
@@ -1075,9 +1135,9 @@ bool Engine::CrossMoveIn(const std::string& p, const LocalE& l) {
         return false;
     }
     json j = json::parse(res.body, nullptr, false);
-    RemoteE nr = j.is_discarded() ? RemoteE{} : FromJ(j);
+    RemoteE nr = GoodE(j) ? FromJ(j) : RemoteE{};
     nr.d = sb.d;
-    if (j.is_discarded()) { nr.s = sb.rs; nr.m = sb.rm; nr.i = sb.ri; }
+    if (!GoodE(j)) { nr.s = sb.rs; nr.m = sb.rm; nr.i = sb.ri; }
     remote_[p] = nr;
     SetBase(p, l, nr);
     if (l.d) xAdopt_[p] = GetTickCount64() + 180000;   // 아래 항목: NAS 목록이 따라오면 받기·올리기 없이 맞춤
@@ -1091,6 +1151,9 @@ bool Engine::CrossMoveIn(const std::string& p, const LocalE& l) {
 
 // ---------- 한 번 맞추기 ----------
 bool Engine::RunPass() {
+    return Safe("맞추기", [&] { return PassOnce(); });
+}
+bool Engine::PassOnce() {
     std::unique_lock<std::recursive_mutex> L(mu_);   // 작은 파일을 옮기는 동안만 풀어 줌
     retryAt_ = 0;
     uint64_t T0 = GetTickCount64(); prof_[0] = prof_[1] = prof_[2] = prof_[3] = 0;
@@ -1381,8 +1444,10 @@ bool Engine::RunPass() {
     int nDelL = 0, nDelR = 0;
     for (auto& it : items) { if (it.a == DelL && !allowDel_.count(it.p)) nDelL++; if (it.a == DelR && !allowDelR_.count(it.p)) nDelR++; }
     // 한 번 보류된 방향은 남은 것을 모두 정할 때까지 보류 (일부만 되살려 한도 아래가 되어도 나머지를 묻지 않고 지우지 않게)
-    if (nDelL > cfg_.massDeleteLimit) stickyL_ = true; else if (nDelL == 0) stickyL_ = false;
-    if (nDelR > cfg_.massDeleteLimit) stickyR_ = true; else if (nDelR == 0) stickyR_ = false;
+    // 한쪽이 통째로 비었으면(공유 폴더가 안 붙음·드라이브가 빠짐·폴더가 비워짐) 한도보다 적어도 묻고 지움
+    bool goneR = remote_.empty() && nDelL >= 2, goneL = local_.empty() && nDelR >= 2;
+    if (nDelL > cfg_.massDeleteLimit || goneR) stickyL_ = true; else if (nDelL == 0) stickyL_ = false;
+    if (nDelR > cfg_.massDeleteLimit || goneL) stickyR_ = true; else if (nDelR == 0) stickyR_ = false;
     // [되살리기]: 한도를 넘은 쪽의 삭제를 하지 않고, 마지막 상태 기록을 잊어 '한쪽에만 있음'으로 다시 맞춤
     //   NAS 삭제 보류(PC에서 사라짐) → PC에 다시 만듦(필요할 때 받기면 자리표시) / PC 삭제 보류(NAS에서 사라짐) → NAS에 다시 올림
     if (restoreDelete_.exchange(false)) {
@@ -1718,7 +1783,7 @@ bool Engine::RunPass() {
             auto work = [&] {
                 for (size_t k; !stop_ && !Paused() && (k = next++) < smallHyd.size();) {
                     while (UpperBusy(cfg_.rank) && !stop_) Sleep(200);
-                    if (RunJob(smallHyd[k])) anyJob = true;
+                    if (Safe("받기", [&] { return RunJob(smallHyd[k]); })) anyJob = true;
                 }
             };
             RankGuard hg3(cfg_.rank);
@@ -1770,7 +1835,7 @@ bool Engine::RunPass() {
             auto work = [&] {
                 for (size_t k; !stop_ && !Paused() && (k = next++) < mk.size();) {
                     const Item& it = *mk[k].first;
-                    if (it.a == MkR ? MkdirRemote(it.p) : MkdirLocal(it.p, mk[k].second)) anyMk = true;
+                    if (Safe("폴더 만들기", [&] { return it.a == MkR ? MkdirRemote(it.p) : MkdirLocal(it.p, mk[k].second); })) anyMk = true;
                     stats.pending--;
                 }
             };
@@ -1870,7 +1935,7 @@ bool Engine::RunPass() {
             for (size_t k; !stop_ && !Paused() && (k = next++) < smallJobs.size();) {   // 멈추면 줄에 남은 것은 다음 차례로
                 while (UpperBusy(cfg_.rank) && !stop_) Sleep(200);   // 우선순위 '높음' 연결이 먼저
                 if (!tiny(smallJobs[k])) {
-                    if (RunJob(smallJobs[k])) anyJob = true;
+                    if (Safe("옮기기", [&] { return RunJob(smallJobs[k]); })) anyJob = true;
                     stats.pending--;
                     continue;
                 }
@@ -1883,9 +1948,10 @@ bool Engine::RunPass() {
                     if (next.compare_exchange_weak(k2, k2 + 1)) { batch.push_back(&c); bytes += c.size; k2++; }
                 }
                 bool fallback = false;
-                int n = batch.size() == 1 ? -1 : UploadBatch(batch, fallback);
+                int n = batch.size() == 1 ? -1 : 0;
+                if (n == 0) Safe("묶어 올리기", [&] { n = UploadBatch(batch, fallback); return true; });
                 if (n > 0) anyJob = true;
-                if (n < 0 || fallback) for (auto* j : batch) if (RunJob(*j)) anyJob = true;   // 한 개뿐이거나 서버가 묶음을 모름
+                if (n < 0 || fallback) for (auto* j : batch) if (Safe("옮기기", [&] { return RunJob(*j); })) anyJob = true;   // 한 개뿐이거나 서버가 묶음을 모름
                 stats.pending -= (int)batch.size();
             }
         };
@@ -2163,7 +2229,7 @@ void Engine::BigWorker() {
             RankGuard hg(cfg_.rank);
             while (UpperBusy(cfg_.rank) && !stop_) Sleep(200);
             while (Paused() && !stop_) WaitForSingleObject(wake_, 1000);   // 멈춘 동안 큰 파일 통로도 쉼 (줄은 그대로 두었다가 이어서)
-            if (!stop_) RunJob(j);
+            if (!stop_) Safe("큰 파일 옮기기", [&] { return RunJob(j); });
         }
         { std::lock_guard<std::recursive_mutex> g(mu_); inflight_.erase(j.p); } bigN--;
         Kick();
@@ -2447,7 +2513,10 @@ void Engine::Stop() {
     if (watchDir_ != INVALID_HANDLE_VALUE) CancelIoEx(watchDir_, nullptr);
     if (loop_.joinable()) loop_.join();
     if (pollThread_.joinable()) pollThread_.join();
-    if (watchThread_.joinable()) watchThread_.join();
+    if (watchThread_.joinable()) {
+        while (WaitForSingleObject((HANDLE)watchThread_.native_handle(), 100) == WAIT_TIMEOUT) if (watchDir_ != INVALID_HANDLE_VALUE) CancelIoEx(watchDir_, nullptr);   // 막 기다리기 시작한 때와 겹쳐도 끝나게
+        watchThread_.join();
+    }
     fetch_.Abort();   // 받는 중인 '항상 유지'도 여기서 끊김
     { std::lock_guard<std::mutex> g(pinMu_); pinQ_.clear(); }
     pinCv_.notify_all();
@@ -2599,27 +2668,40 @@ void Engine::PollMain() {
         if (stop_) break;
         if (!r.ok()) { Sleep(5000); continue; }
         json j = json::parse(r.body, nullptr, false);
-        if (j.is_discarded()) { Sleep(2000); continue; }
-        if (j.value("reset", false) || !j["changes"].empty()) {
-            polledSeq_ = j.value("seq", since);
-            SetEvent(wake_);
-        }
+        if (!j.is_object()) { Sleep(2000); continue; }
+        if (!Safe("NAS 변경 기다리기", [&] {
+            if (j.value("reset", false) || !j["changes"].empty()) {
+                polledSeq_ = j.value("seq", since);
+                SetEvent(wake_);
+            }
+            return true;
+        })) Sleep(2000);
     }
 }
 
 void Engine::WatchMain() {
+    for (int n = 0; !stop_; n++) {
+        WatchOnce(n > 0);
+        if (stop_) break;
+        if (n == 0) LOG("[%s] 폴더 감시가 끊김 — 5초마다 다시 시작해 봄", cfg_.name.c_str());
+        for (int i = 0; i < 50 && !stop_; i++) Sleep(100);
+    }
+}
+void Engine::WatchOnce(bool again) {
     watchDir_ = CreateFileW(Abs(cfg_.localRoot, "").c_str(), FILE_LIST_DIRECTORY, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
                             nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
     if (watchDir_ == INVALID_HANDLE_VALUE) return;
     // 4 MB: 폴더에 '항상 유지'를 누르면 안의 파일 수천 개에 한꺼번에 알림이 옴. 64 KB 는 넘쳐서(무엇이 바뀌었는지 모름) 누른 것을 알아채지 못했음
     std::vector<char> buf(4 * 1024 * 1024);
     scanAll_ = true; watchOk_ = true;   // 감시를 시작하기 전에 바뀐 것은 전체 훑기로 잡음
+    if (again) { LOG("[%s] 폴더 감시를 다시 시작함", cfg_.name.c_str()); SetEvent(wake_); }
     while (!stop_) {
         DWORD got = 0;
         BOOL ok = ReadDirectoryChangesW(watchDir_, buf.data(), (DWORD)buf.size(), TRUE,
                                         FILE_NOTIFY_CHANGE_FILE_NAME | FILE_NOTIFY_CHANGE_DIR_NAME | FILE_NOTIFY_CHANGE_SIZE | FILE_NOTIFY_CHANGE_LAST_WRITE |
                                         (cloudOn_ ? FILE_NOTIFY_CHANGE_ATTRIBUTES : 0),   // 탐색기의 '항상 유지'/'공간 확보'
                                         &got, nullptr, nullptr);
+        if (!ok && GetLastError() == ERROR_NOTIFY_ENUM_DIR) { ok = TRUE; got = 0; }   // 알림이 넘침
         if (!ok || stop_) break;
         if (got == 0) scanAll_ = true;   // 알림이 넘쳐서 무엇이 바뀌었는지 모름 → 전체를 읽음
         // 우리 임시 파일만 바뀐 것이면 무시

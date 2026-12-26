@@ -354,6 +354,13 @@ Resp Http::Download(const std::string& path, const std::map<std::string, std::st
     }
     r = Finish(h, f, progress);
     FlushFileBuffers(f);
+    // WinHTTP 는 중간에 끊겨도 '끝'으로 알려 줄 때가 있음 → 서버가 알려 준 크기(X-Mydrive-Entry)만큼 다 받았는지 확인.
+    //   예전에는 잘린 파일을 받은 것으로 치고 '맞춰짐'으로 적었음 (그 뒤 고치면 잘린 내용이 NAS 를 덮을 수 있었음)
+    if (r.ok() && !r.entryHdr.empty()) {
+        LARGE_INTEGER got{}; GetFileSizeEx(f, &got);
+        long long want = _strtoi64(r.entryHdr.c_str(), nullptr, 10);
+        if (got.QuadPart != want) { r.status = 0; r.error = "받다가 끊김 (" + std::to_string(got.QuadPart) + "/" + std::to_string(want) + " B)"; }
+    }
     CloseHandle(f);
     if (!r.ok()) DeleteFileW(outFile.c_str());
     return r;

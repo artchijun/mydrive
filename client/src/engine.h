@@ -297,6 +297,7 @@ private:
     bool Busy(const std::string& p, bool forDownload);   // 다른 프로그램이 쓰는 중이면 알리고 true
     std::set<std::string> warned_;
 
+    bool PassOnce();
     bool RefreshRemote();
     bool ScanLocal();
     bool ListDir(const std::string& dir, uint8_t parentPin, int64_t nowNs, std::vector<std::pair<std::string, LocalE>>& out, std::vector<std::string>& exclPlain);
@@ -335,6 +336,7 @@ private:
     void LoopMain();
     void PollMain();
     void WatchMain();
+    void WatchOnce(bool again);
 };
 
 } // namespace md
