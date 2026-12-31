@@ -39,7 +39,8 @@ void Disconnect(Connection& c);
 // 자리표시 파일
 bool CreatePlaceholder(const std::wstring& parentAbs, const std::wstring& leaf, bool dir, int64_t size, int64_t mtimeNs, const std::string& identity);
 bool UpdateDehydrated(const std::wstring& abs, int64_t size, int64_t mtimeNs, const std::string& identity);   // NAS 판이 바뀜 → 메타데이터만 새로
-bool MarkInSync(const std::wstring& abs, bool dir, const std::string& identity);   // 보통 파일이면 자리표시로 바꾸고, 맞춰짐 표시
+enum class Mark { Ok, Retry, HardLink };   // 붙임 / 이번엔 못 붙임(쓰는 중·읽기 전용 등) / Windows 가 하드링크에는 붙여 주지 않음
+Mark MarkInSync(const std::wstring& abs, bool dir, const std::string& identity);   // 보통 파일이면 자리표시로 바꾸고, 맞춰짐 표시
 bool Hydrate(const std::wstring& abs);     // 내용 받기 (항상 유지)
 bool ClearPin(const std::wstring& abs, bool dir, bool recurse = false);   // '항상 유지'/'공간 확보' 표시를 지움
 bool PinDir(const std::wstring& abs);   // 폴더와 그 안 전부를 '항상 유지'로

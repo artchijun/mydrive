@@ -201,7 +201,9 @@ private:
     uint8_t rootPin_ = 0;
     cloud::Connection cc_;
     std::mutex spMu_;
-    std::set<std::string> syncPending_;   // '맞춤' 표시를 못 한 항목 (다른 프로그램이 잡고 있었음) — 다음에 다시
+    struct SyncRetry { uint64_t next = 0; int fails = 0; bool link = false; };
+    std::map<std::string, SyncRetry> syncPending_;   // '맞춤' 표시를 못 한 항목 (쓰는 중 · 읽기 전용 · 하드링크) — next 때가 지나면 다시, 거듭 안 되면 간격을 늘림
+    size_t syncNoted_ = 0;                           // 마지막으로 기록에 남긴 못 붙인 개수
     std::set<std::string> keepApplied_;   // '항상 둘 폴더'로 표시해 둔 폴더 (설정에서 빠지면 표시를 풂)
     bool keepLoaded_ = false;
     // 마지막으로 열어서(받아서) 쓴 시각 — Windows 가 '마지막 접근 시각'을 안 남기는 PC 가 많아서 직접 기록
@@ -216,7 +218,7 @@ private:
     void ApplyKeepDirs();
     void CloudStart();
     void CloudStop();
-    void InSync(const std::string& p, bool d);
+    bool InSync(const std::string& p, bool d);
     bool Placeholder(const Job& j);
     bool CloudFetch(const std::wstring& abs, int64_t off, int64_t total, const std::function<bool(int64_t, const char*, size_t)>& put);
     uint8_t ParentPin(const std::string& p) const;

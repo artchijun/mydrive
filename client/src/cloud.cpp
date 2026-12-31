@@ -92,6 +92,15 @@ bool Register(const std::wstring& id, const std::wstring& path, const std::wstri
 bool Unregister(const std::wstring& id);
 // ---------- 탐색 창: Mydrive 하나에 모든 짝 ----------
 static const wchar_t* kNs = L"Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Desktop\\NameSpace";
+// 보통 파일·폴더 → 자리표시. CfConvertToPlaceholder 는 실패할 때마다 자기 프로세스 핸들을 하나씩 흘림 (Windows 버그, 200번 실패 = 핸들 200개로 확인).
+//   그래서 실패할 줄 아는 것(하드링크 · 이미 자리표시)은 부르지 않음 — 하드링크 7천 개를 차례마다 다시 시도해 핸들이 115만 개까지 쌓였음
+static HRESULT ToPlaceholder(HANDLE h, const void* id, DWORD idLen, CF_CONVERT_FLAGS flags) {
+    BY_HANDLE_FILE_INFORMATION fi{};
+    if (!GetFileInformationByHandle(h, &fi)) return HRESULT_FROM_WIN32(GetLastError());
+    if (fi.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) return HRESULT_FROM_WIN32(ERROR_CLOUD_FILE_INVALID_REQUEST);
+    if (!(fi.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && fi.nNumberOfLinks > 1) return HRESULT_FROM_WIN32(ERROR_CLOUD_FILE_INCOMPATIBLE_HARDLINKS);
+    return CfConvertToPlaceholder(h, id, idLen, flags, nullptr, nullptr);
+}
 static std::wstring g_hub;   // 탐색 창 'Mydrive' 폴더 (작업마다 바로 가기)
 static std::mutex g_hubMu;
 static std::map<std::wstring, bool> g_rootState;   // 작업 → 마지막으로 알린 상태 (바로 가기를 새로 만들면 다시 칠함)
@@ -103,7 +112,7 @@ static bool SetDirInSync(const std::wstring& dir, bool in) {
     HRESULT hr = CfSetInSyncState(h, in ? CF_IN_SYNC_STATE_IN_SYNC : CF_IN_SYNC_STATE_NOT_IN_SYNC, CF_SET_IN_SYNC_FLAG_NONE, nullptr);
     if (FAILED(hr)) {
         char id[] = "-";
-        hr = CfConvertToPlaceholder(h, id, 1, in ? CF_CONVERT_FLAG_MARK_IN_SYNC : CF_CONVERT_FLAG_NONE, nullptr, nullptr);
+        hr = ToPlaceholder(h, id, 1, in ? CF_CONVERT_FLAG_MARK_IN_SYNC : CF_CONVERT_FLAG_NONE);
     }
     CloseHandle(h);
     return SUCCEEDED(hr);
@@ -321,7 +330,7 @@ bool MarkExcluded(const std::wstring& path) {
                            nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);   // 폴더도 (늘 빼는 폴더)
     if (h == INVALID_HANDLE_VALUE) return false;   // 다른 프로그램이 쓰는 중 → 다음에
     char id[] = "x";
-    HRESULT hr = CfConvertToPlaceholder(h, id, 1, CF_CONVERT_FLAG_MARK_IN_SYNC, nullptr, nullptr);
+    HRESULT hr = ToPlaceholder(h, id, 1, CF_CONVERT_FLAG_MARK_IN_SYNC);
     if (SUCCEEDED(hr)) hr = CfSetPinState(h, CF_PIN_STATE_PINNED, CF_SET_PIN_FLAG_NONE, nullptr);
     CloseHandle(h);
     if (SUCCEEDED(hr)) RefreshShell(path);
@@ -473,21 +482,21 @@ bool UpdateDehydrated(const std::wstring& abs, int64_t size, int64_t mtimeNs, co
     return SUCCEEDED(hr);
 }
 
-bool MarkInSync(const std::wstring& abs, bool dir, const std::string& identity) {
+Mark MarkInSync(const std::wstring& abs, bool dir, const std::string& identity) {
     DWORD attr = GetFileAttributesW(abs.c_str());
-    if (attr == INVALID_FILE_ATTRIBUTES) return false;
+    if (attr == INVALID_FILE_ATTRIBUTES) return Mark::Retry;
     // 바꾸려면 쓰기 권한이 있어야 함 (내용은 건드리지 않음 — 시각도 그대로)
     HANDLE h = CreateFileW(abs.c_str(), FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES | FILE_WRITE_DATA, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
                            OPEN_EXISTING, dir ? FILE_FLAG_BACKUP_SEMANTICS : 0, nullptr);
-    if (h == INVALID_HANDLE_VALUE) return false;
+    if (h == INVALID_HANDLE_VALUE) return Mark::Retry;
     HRESULT hr;
     if (attr & FILE_ATTRIBUTE_REPARSE_POINT) hr = CfSetInSyncState(h, CF_IN_SYNC_STATE_IN_SYNC, CF_SET_IN_SYNC_FLAG_NONE, nullptr);
     else {
         std::string id = identity.empty() ? std::string("-") : identity;
-        hr = CfConvertToPlaceholder(h, id.data(), (DWORD)id.size(), CF_CONVERT_FLAG_MARK_IN_SYNC, nullptr, nullptr);
+        hr = ToPlaceholder(h, id.data(), (DWORD)id.size(), CF_CONVERT_FLAG_MARK_IN_SYNC);
     }
     CloseHandle(h);
-    return SUCCEEDED(hr);
+    return SUCCEEDED(hr) ? Mark::Ok : hr == HRESULT_FROM_WIN32(ERROR_CLOUD_FILE_INCOMPATIBLE_HARDLINKS) ? Mark::HardLink : Mark::Retry;
 }
 
 bool Hydrate(const std::wstring& abs) {

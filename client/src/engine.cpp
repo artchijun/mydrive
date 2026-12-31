@@ -1977,10 +1977,20 @@ bool Engine::PassOnce() {
         }
         for (auto& p : unpinDirs) cloud::ClearPin(Abs(cfg_.localRoot, p), true);
         if (!unregister_) ApplyKeepDirs();
-        for (auto& p : conv) { if (stop_ || Paused() || heldAsk_) return any; InSync(p, local_[p].d); }
-        if (conv.size() >= 2000) any = true;   // 더 남음 → 곧 이어서
+        for (auto& p : conv) {
+            if (stop_ || Paused() || heldAsk_) return any;
+            LocalE& l = local_[p];
+            if (InSync(p, l.d)) l.a |= FILE_ATTRIBUTE_REPARSE_POINT;   // 폴더를 다시 읽기 전에도 또 바꾸려 하지 않게
+        }
+        if (conv.size() >= 2000) any = true;   // 더 남음 → 곧 이어서 (못 붙인 것은 syncPending_ 에 들어가 다시 뽑히지 않으므로 끝이 있음)
         std::vector<std::string> retry;
-        { std::lock_guard<std::mutex> g(spMu_); retry.assign(syncPending_.begin(), syncPending_.end()); }
+        { std::lock_guard<std::mutex> g(spMu_); uint64_t t = GetTickCount64();
+          size_t links = 0;
+          for (auto& [p, s] : syncPending_) { links += s.link; if (s.next <= t && retry.size() < 2000) retry.push_back(p); }
+          if (conv.size() < 2000 && syncPending_.size() > syncNoted_ + syncNoted_ / 10 + 20) {
+              syncNoted_ = syncPending_.size();
+              LOG("[%s] 탐색기 상태 아이콘을 못 붙인 항목 %zu개 (하드링크 %zu개) — 파일 맞추기와는 상관없음, 간격을 두고 다시 해 봄", cfg_.name.c_str(), syncPending_.size(), links);
+          } }
         for (auto& p : retry) {
             auto lf = local_.find(p);
             if (lf != local_.end() && base_.count(p)) InSync(p, lf->second.d);
@@ -2323,12 +2333,18 @@ void Engine::ApplyKeepDirs() {
     }
 }
 
-void Engine::InSync(const std::string& p, bool d) {
-    if (!cloudOn_ || unregister_) return;
-    bool ok = cloud::MarkInSync(Abs(cfg_.localRoot, p), d, "");
+bool Engine::InSync(const std::string& p, bool d) {
+    if (!cloudOn_ || unregister_) return false;
+    cloud::Mark m = cloud::MarkInSync(Abs(cfg_.localRoot, p), d, "");
     std::lock_guard<std::mutex> g(spMu_);
-    if (ok) syncPending_.erase(p);
-    else if (syncPending_.size() < 5000) syncPending_.insert(p);
+    if (m == cloud::Mark::Ok) { syncPending_.erase(p); return true; }
+    // 못 붙인 것은 모두 적어 둠 (개수를 제한하면 넘친 것이 차례마다 새것처럼 다시 뽑혀 끝없이 돎). 거듭 안 되면 간격을 늘림
+    static const int waitSec[] = {10, 60, 300, 1800, 7200, 21600};
+    SyncRetry& s = syncPending_[p];
+    s.link = m == cloud::Mark::HardLink;
+    s.next = GetTickCount64() + 1000ull * (s.link ? 21600 : waitSec[std::min(s.fails, 5)]);
+    s.fails++;
+    return false;
 }
 
 // NAS 의 새 파일: 내용은 받지 않고 탐색기에 보이는 자리표시(온라인 전용)만 만들거나 고침
