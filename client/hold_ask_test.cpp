@@ -7,6 +7,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <string>
 #include <thread>
 using namespace md; namespace fs = std::filesystem;
 static int bad = 0;
