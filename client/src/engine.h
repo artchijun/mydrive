@@ -178,6 +178,7 @@ public:
 private:
     void BatchAdd(const std::string& p, bool del, bool onPC);   // 결정할 때 (cfMu_ 밖)
     void BatchTick(const std::string& p);                      // 하나 지웠을 때
+    bool BatchOpen();                                          // 정한 것을 아직 다 못 끝냄 (줄지 않고 막힌 것은 아님)
 public:
     void ConfirmDir(const std::string& rel, bool lostOnPC) { { std::lock_guard<std::mutex> g(cfMu_); grpConfirm_.push_back({rel, lostOnPC}); } heldAsk_ = true; runNow_ = true; Kick(); }
     void RestoreDir(const std::string& rel, bool lostOnPC) { { std::lock_guard<std::mutex> g(cfMu_); grpRestore_.push_back({rel, lostOnPC}); } heldAsk_ = true; runNow_ = true; Kick(); }

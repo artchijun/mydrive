@@ -322,6 +322,7 @@ struct Overall {
     std::vector<std::pair<int, Transfer>> xf;
     std::vector<std::pair<int, Engine::HeldDir>> heldDirs;   // (연결 번호, 폴더) 많은 순 상위 3곳
     int heldGroups = 0;
+    int64_t heldBytes = 0;                         // 보류 전체 크기 (안 보이는 묶음까지)
     int heldMoved = 0; std::wstring heldMovedTo;   // 보류 중 다른 동기화 작업으로 옮겨진 것으로 보이는 파일 수와 그 작업
     int64_t heldSince = 0;                         // 보류를 처음 알아챈 때 (ms)
     bool offline = false;
@@ -340,7 +341,7 @@ static Overall GetOverall() {
         for (auto& s : e.StuckList()) o.stuck.push_back({i, s});
         for (auto& t : e.Transfers()) o.xf.push_back({i, t});
         if (e.stats.heldDeletes > 0) {
-            int g = 0; for (auto& d : e.HeldDirs(&g)) o.heldDirs.push_back({i, d}); o.heldGroups += g;
+            int g = 0; for (auto& d : e.HeldDirs(&g)) { o.heldDirs.push_back({i, d}); o.heldBytes += d.bytes; } o.heldGroups += g;
             std::string to; int mv = e.HeldMoved(&to);
             if (mv > 0) { o.heldMoved += mv; if (o.heldMovedTo.empty()) o.heldMovedTo = W(to); }
             int64_t hs = e.HeldSinceMs(); if (hs && (!o.heldSince || hs < o.heldSince)) o.heldSince = hs;
@@ -353,7 +354,7 @@ static Overall GetOverall() {
         Engine::HeldDir a; a.rel = "개인개발/20261114 Mydrive/_보관"; a.n = 128; a.files = 101; a.inBin = 101; a.lostOnPC = true; a.samples = {"a.txt"};
         Engine::HeldDir b; b.rel = "PHOTO/2025/여행"; b.n = 412; b.files = 412; b.moved = 380; b.movedTo = "사진 보관/2025/여행"; b.movedTos = {{"사진 보관/2025/여행", 300}, {"drive/04.PROJECT/2023.09 동대문도서관/D5", 80}}; b.movedSure = 300; b.lostOnPC = true;
         Engine::HeldDir c; c.rel = "WORKING/.20250524"; c.n = 37; c.files = 37; c.lostOnPC = false;
-        o.heldDirs = {{0, b}, {0, a}, {0, c}};
+        o.heldDirs = {{0, b}, {0, a}, {0, c}}; o.heldGroups = 3;
     }
     std::sort(o.heldDirs.begin(), o.heldDirs.end(), [](const auto& a, const auto& b) { return a.second.n > b.second.n; });
     if (o.heldDirs.size() > 5) o.heldDirs.resize(5);
@@ -775,6 +776,7 @@ enum { HK_DEL = 0, HK_MOVE = 1, HK_UNK = 2 };
 struct HeldCard { int64_t n = 0; std::vector<int> dirs; std::vector<std::wstring> lines; std::vector<int> lineDir; };   // lineDir: 줄마다 묶음 번호
 static uint64_t g_armDelAt = 0;   // [전부 지우기]를 한 번 누른 때 (4초 안에 한 번 더 누르면 진행)
 static uint64_t g_batchReqAt = 0; static int g_batchReqN = 0; static bool g_batchReqDel = true;   // 누른 직후 엔진이 받기 전까지 보일 카드
+static std::wstring g_heldHidden;   // 자리가 모자라 안 보인 묶음 (폴더 이름)
 static size_t g_heldDrawn = 0;   // 창에 보인 묶음 수 ([이대로 처리]는 보인 것만)
 static int HeldKind(const Engine::HeldDir& d) {
     int known = d.inBin + d.byPc + d.nasBin + d.moved + d.movedOut;
@@ -949,8 +951,7 @@ static void DrawHeld(Rect r, const Overall& o) {
     g_heldDrawn = o.heldDirs.size();
     // 제목 오른쪽: 카드 전체를 한 번에 — 꽉 찬 색의 큰 단추 (아래 폴더 단추와 구분)
     {
-        int64_t n = 0; for (auto& [ci, d] : o.heldDirs) n += d.n;
-        int64_t by = 0; for (auto& [ci, d] : o.heldDirs) by += d.bytes;
+        int64_t n = o.held, by = o.heldBytes;   // 안 보이는 묶음까지 전부
         // 테두리 단추: 색은 테두리·글자에만 (카드 노란 바탕과 부딪히지 않게), 카드 폭을 반씩
         auto ob = [&](int id, Rect rc, UINT32 icon, const wchar_t* t, UINT32 c, const std::wstring& tip) {
             bool hv = g_cv.hover == id;
@@ -964,10 +965,10 @@ static void DrawHeld(Rect r, const Overall& o) {
         bool pc = !o.heldDirs.empty() && o.heldDirs[0].second.lostOnPC;
         float bt = in.t + 44, half = (in.r - in.l - 8) / 2;
         Rect rRes{in.l, bt, in.l + half, bt + 32}, rDel{in.r - half, bt, in.r, bt + 32};
-        ob(H_HALLRES, rRes, 0xE777, L"전부 되살리기", 0xFF7FE0B0, pc ? L"아래 묶음을 모두 지금 PC에 다시 만듭니다 (NAS에서 받아 옴)" : L"아래 묶음을 모두 지금 NAS에 다시 올립니다 (PC 파일로)");
+        ob(H_HALLRES, rRes, 0xE777, Fmt(L"전부 되살리기 (%lld)", n).c_str(), 0xFF7FE0B0, pc ? L"안 보이는 묶음까지 모두 지금 PC에 다시 만듭니다 (NAS에서 받아 옴)" : L"안 보이는 묶음까지 모두 지금 NAS에 다시 올립니다 (PC 파일로)");
         bool armed = g_armDelAt && GetTickCount64() - g_armDelAt < 4000;
-        ob(H_HALLDEL, rDel, armed ? 0xE73E : 0xE74D, armed ? L"한 번 더 누르면 지움" : L"전부 지우기", armed ? 0xFFFFC46B : 0xFFFF9A90, pc ? L"아래 묶음을 모두 지금 NAS에서도 지웁니다 (#recycle 로 가서 되살릴 수 있음)" : L"아래 묶음을 모두 지금 PC에서도 지웁니다 (휴지통으로 가서 되살릴 수 있음)");
-        g_cv.Text(Fmt(L"%d묶음 · %lld개", (int)o.heldDirs.size(), n) + (by > 0 ? L" · " + SizeText(by) : L"") + (o.heldSince ? L" · 처음 알아챈 때 " + WhenAgo(o.heldSince) : L""),
+        ob(H_HALLDEL, rDel, armed ? 0xE73E : 0xE74D, armed ? L"한 번 더 누르면 지움" : Fmt(L"전부 지우기 (%lld)", n).c_str(), armed ? 0xFFFFC46B : 0xFFFF9A90, pc ? L"안 보이는 묶음까지 모두 지금 NAS에서도 지웁니다 (#recycle 로 가서 되살릴 수 있음)" : L"안 보이는 묶음까지 모두 지금 PC에서도 지웁니다 (휴지통으로 가서 되살릴 수 있음)");
+        g_cv.Text(Fmt(L"%d묶음 · %lld개", std::max(o.heldGroups, (int)o.heldDirs.size()), n) + (by > 0 ? L" · " + SizeText(by) : L"") + (o.heldSince ? L" · 처음 알아챈 때 " + WhenAgo(o.heldSince) : L""),
                   {in.l + 24, in.t + 22, in.r, in.t + 40}, col::Sub(), {11, DWRITE_FONT_WEIGHT_NORMAL, ui::Left, false, true});
     }
     g_cv.Icon(0xE769, {in.l, in.t, in.l + 16, in.t + 20}, col::Orange(), 14);
@@ -1087,7 +1088,7 @@ static void DrawHeld(Rect r, const Overall& o) {
     }
     int64_t shown = 0; for (auto& [ci, d] : o.heldDirs) shown += d.n;
     g_heldShownN = shown;
-    if (o.held > shown) { g_cv.Text(Fmt(L"외 %lld개는 이것을 처리한 뒤 다시 보여 드립니다", o.held - shown), {in.l + 24, ry, in.r, ry + 16}, col::Muted(), {10.5f}); ry += 18; }
+    if (o.held > shown) { g_cv.Text(Fmt(L"자리가 모자라 안 보임 %lld개", o.held - shown) + (g_heldHidden.empty() ? L"" : L": " + g_heldHidden) + L" — [전부] 단추에는 들어감", {in.l + 24, ry, in.r, ry + 16}, col::Muted(), {10.5f}); ry += 18; }
     // ('그중 N개는 … 옮겨진 것으로 보입니다' 줄은 묶음마다 '옮김 N개 → …' 와 겹쳐서 뺌)
 }
 
@@ -1355,7 +1356,12 @@ static void DrawNowTab(Rect r, const Overall& o) {
             kFilesPage = std::clamp((int)(spare / kFileH), 3, 10);
         }
         // 삭제 확인 중에는 '최근 작업' 칸보다 묶음을 먼저 다 보여 줌 (줄마다 고르므로 숨기면 못 고름)
-        while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 8) oh.heldDirs.pop_back();
+        g_heldHidden.clear();
+        while (oh.heldDirs.size() > 1 && HeldHeight(oh) > r.b - y - 8) {
+            std::string leaf = oh.heldDirs.back().second.rel; leaf = leaf.substr(leaf.find_last_of('/') + 1);
+            g_heldHidden = W(leaf) + (g_heldHidden.empty() ? L"" : L" · " + g_heldHidden);
+            oh.heldDirs.pop_back();
+        }
         float hh = HeldHeight(oh); DrawHeld({r.l, y, r.r, y + hh}, oh); y += hh + 10;
     }
     RefreshStuckView(o, false);
@@ -2204,17 +2210,17 @@ static void OnClick(int id) {
     else if (id == H_BATX) { for (auto& e : g_engines) e->BatchSeen(); }
     else if (id == H_BATLOG) { g_tab = 2; g_legend = false; }
     else if (id == H_BATBIN) ShellExecuteW(nullptr, L"open", L"shell:RecycleBinFolder", nullptr, nullptr, SW_SHOWNORMAL);
-    else if (id == H_HALLDEL || id == H_HALLRES) {   // 카드 전체
+    else if (id == H_HALLDEL || id == H_HALLRES) {   // 카드 전체: 자리가 모자라 안 보이는 묶음까지 (전에는 보이는 묶음만 처리해 나머지가 남았음)
         bool del = id == H_HALLDEL;
-        Overall o = GetOverall();
-        if (o.heldDirs.size() > g_heldDrawn) o.heldDirs.resize(g_heldDrawn);
-        int64_t n = 0; for (auto& [ci, d] : o.heldDirs) n += d.n;
+        int64_t n = GetOverall().held;
         // 확인 없이 바로 (지운 것은 PC 휴지통·NAS #recycle 에 남음)
         g_batchReqAt = GetTickCount64(); g_batchReqN = (int)n; g_batchReqDel = del;
-        for (int k = 0; k < (int)o.heldDirs.size(); k++) {
-            auto& [ci, d] = o.heldDirs[k];
-            g_heldBusy[HeldLineKey(o, k) + L"#-1"] = GetTickCount64();
-            if (!g_heldDemo && ci < (int)g_engines.size()) { if (del) g_engines[ci]->ConfirmDir(d.rel, d.lostOnPC); else g_engines[ci]->RestoreDir(d.rel, d.lostOnPC); }
+        if (!g_heldDemo) for (int ci = 0; ci < (int)g_engines.size(); ci++) {
+            if (g_engines[ci]->stats.heldDeletes <= 0) continue;
+            for (auto& d : g_engines[ci]->HeldDirs(nullptr)) {
+                g_heldBusy[std::to_wstring(ci) + L"|" + W(d.rel) + (d.lostOnPC ? L"|pc" : L"|nas") + L"#-1"] = GetTickCount64();   // HeldLineKey 와 같은 꼴
+                if (del) g_engines[ci]->ConfirmDir(d.rel, d.lostOnPC); else g_engines[ci]->RestoreDir(d.rel, d.lostOnPC);
+            }
         }
         g_heldSubs.clear(); g_heldOpen.clear(); g_heldFiles.clear(); g_heldFilesN = 0;
         AddAlert(A_CONFIRM, Fmt(del ? L"전부 지움: %lld개" : L"전부 되살림: %lld개", n) + (g_heldDemo ? L" (화면 시험)" : L""));

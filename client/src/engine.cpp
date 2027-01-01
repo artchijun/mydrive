@@ -829,7 +829,13 @@ void Engine::BatchAdd(const std::string& p, bool del, bool onPC) {
 }
 void Engine::BatchTick(const std::string& p) {
     std::lock_guard<std::mutex> g(cfMu_);
-    if (batch_.active && batchPaths_.erase(p)) batch_.done++;
+    if (!batch_.active || !batchPaths_.erase(p)) return;
+    batch_.done++;
+    if (batchPaths_.empty()) { batch_.active = false; batch_.end = GetTickCount64(); batch_.done = batch_.total; batch_.stuck = 0; }   // 다 지움 → 다음 차례를 기다리지 않고 바로 결과 카드
+}
+bool Engine::BatchOpen() {
+    std::lock_guard<std::mutex> g(cfMu_);
+    return batch_.active && !batch_.stuck;
 }
 // 휴지통에 들어갈 수 없는 까닭 (들어갈 수 있으면 빈 값). Windows 는 휴지통보다 큰 것을 묻지 않고 영구 삭제하므로 미리 살핌
 static std::string NoBin(const std::wstring& path, int64_t bytes) {
@@ -2035,7 +2041,7 @@ bool Engine::PassOnce() {
         if ((it.a == DelL && exclUnderL.count(p)) || (it.a == DelR && exclUnderR.count(p))) { Event("폴더 유지", p, "필터로 뺀 파일이 들어 있음"); stats.pending--; continue; }
         bool under = false;
         for (std::string q = Parent(p); !q.empty(); q = Parent(q)) if (gone.count(q)) { under = true; break; }
-        if (under) { base_.erase(p); continue; }
+        if (under) { base_.erase(p); stats.pending--; BatchTick(p); continue; }   // 위 폴더와 함께 지워짐
         if (it.a == DelL && !local_.count(p)) { stats.pending--; continue; }   // 위에서 이미 지워짐
         bool okL = !holdL || allowDel_.count(p);   // 보류 중이어도 [옮긴 것으로 처리]한 것은 지움
         if (it.a == DelL && okL && !local_[p].d && Busy(p, true)) { stats.pending--; continue; }
@@ -2599,8 +2605,8 @@ int Engine::CondNow() {
 // 언제 맞출지: 때가 됐고 조건(PC·드라이브 유휴)도 맞으면 true. 아니면 잠깐 기다리고 false (바뀐 것 알림으로 깨어나도 맞추지 않음)
 //   [지금 동기화]는 언제나·조건 없이 바로. 마지막으로 맞춘 때는 상태 폴더에 적어 두어 앱을 다시 켜도 이어 셈. 처음 한 번은 맞춤
 bool Engine::WaitTurn() {
+    if (runNow_.exchange(false)) { condWait_ = 0; return true; }   // 이어서 도는 중이라도 먼저 지움 (남아 있으면 다음에 수정 몰림을 기다리지 않게 됨)
     if (chain_) return true;
-    if (runNow_.exchange(false)) { condWait_ = 0; return true; }
     bool sched = cfg_.everyHours != 0 || cfg_.dailyAt >= 0;
     bool cond = cfg_.idlePcMin > 0 || cfg_.idleDisk;
     if (!sched && !cond) return true;
@@ -2664,15 +2670,18 @@ void Engine::LoopMain() {
         if (retryAt_) { uint64_t n = GetTickCount64(); waitMs = std::min<uint64_t>(waitMs, retryAt_ > n ? retryAt_ - n : 0); }
         if (uint64_t fr = failRetryAt_.exchange(0)) { uint64_t n = GetTickCount64(); waitMs = std::min<uint64_t>(waitMs, fr > n ? fr - n : 0); }
         DWORD w = WaitForSingleObject(wake_, (DWORD)waitMs);
+        // 사용자가 누른 것([지우기]·[되살리기]·[지금 동기화])과 그 마무리는 미루지 않음.
+        //   전에는 누른 뒤에도 '조용해질 때까지'(60초로 정한 PC에서는 1분 넘게) 기다렸고, 다시 누르면 처음부터 또 기다렸음
+        auto asked = [&] { return runNow_.load() || BatchOpen(); };
         if (w == WAIT_OBJECT_0) {
             // 수정이 몰리는 동안은 미룸: quietSec 동안 조용해질 때까지 (최대 maxDeferSec)
             uint64_t t0 = GetTickCount64();
-            while (!stop_ && GetTickCount64() - t0 < (uint64_t)cfg_.maxDeferSec * 1000 &&
+            while (!stop_ && !asked() && GetTickCount64() - t0 < (uint64_t)cfg_.maxDeferSec * 1000 &&
                    WaitForSingleObject(wake_, (DWORD)std::max(1, cfg_.quietSec) * 1000) == WAIT_OBJECT_0) {}
         }
         // 한 번 맞추기가 오래 걸리는 큰 폴더: 다음 차례까지 그만큼은 쉼 (최대 5초) — 계속 바뀌는 동안 CPU 를 다 쓰지 않게
         uint64_t gap = std::min<uint64_t>(took, 5000);
-        while (!stop_ && GetTickCount64() - (passAt + took) < gap) Sleep(100);
+        while (!stop_ && !runNow_ && GetTickCount64() - (passAt + took) < gap) Sleep(100);
     }
 }
 
