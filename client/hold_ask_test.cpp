@@ -15,7 +15,7 @@ static void Check(const char* n, bool ok) { printf("%s %s\n", ok ? "  OK  " : " 
 template <class F> static double Wait(F f, double sec) { auto t = GetTickCount64(); while (GetTickCount64() - t < sec * 1000) { if (f()) return (GetTickCount64() - t) / 1000.0; Sleep(50); } return -1; }
 int wmain(int c, wchar_t** v) {
     SetConsoleOutputCP(65001);
-    std::string tok; { std::ifstream f(fs::path(v[1])); f >> tok; }
+    std::string tok; { std::ifstream f{fs::path(v[1])}; f >> tok; }
     fs::path L = L"C:\\MydriveHoldTest", S = L"C:\\MydriveHoldTest-state"; std::error_code ec; fs::remove_all(L, ec); fs::remove_all(S, ec); fs::create_directories(L); fs::create_directories(S);
     Config g; g.name = "test"; g.localRoot = L; g.serverUrl = L"http://192.168.0.6:8642"; g.token = tok; g.stateDir = S; g.massDeleteLimit = 50; g.quietSec = 20; g.maxDeferSec = 60; g.rescanMin = 10; g.pcName = L"HOLDTEST";
     fs::path T = L / L"보류시험"; const wchar_t* ds[] = {L"묶음1", L"묶음2", L"묶음3"};
